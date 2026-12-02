@@ -1,0 +1,4 @@
+/* The reasons macOS shows when it asks for access, in Dutch. The English ones are in
+   support/Info.plist. */
+"NSCalendarsFullAccessUsageDescription" = "EventKit MCP leest en wijzigt je agenda's als je assistent daarom vraagt.";
+"NSRemindersFullAccessUsageDescription" = "EventKit MCP leest en wijzigt je herinneringen als je assistent daarom vraagt.";

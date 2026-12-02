@@ -1,0 +1,384 @@
+#!/bin/bash
+# eventkit-mcp: sets up and runs EventKit MCP (Apple Calendar and Reminders as an MCP server)
+# for the logged-in user. The .pkg installs it in /usr/local/bin and the app out of sight in
+# /Library/Application Support/eventkit-mcp; install.sh (a build from source) uses it the same way.
+#
+# The app is an app bundle only because macOS grants Calendar and Reminders access to an app
+# (with the reasons from its Info.plist), not to a bare program. It has no Dock icon or menu.
+#
+#   eventkit-mcp install     token, Calendar and Reminders access, LaunchAgent; safe to repeat.
+#                            Never writes config.json itself; without one it opens the window to
+#                            add the people first, and stops when there is still none after it.
+#   eventkit-mcp status      is it running, where are its files
+#   eventkit-mcp settings    open the window to add people and choose their calendars and lists
+#   eventkit-mcp uninstall   stop it and remove the LaunchAgent (--purge: also config, token, log and a build from source;
+#                            --force: all of that without asking, and the Calendar and Reminders access,
+#                            and with sudo the files and the receipt of the .pkg, this command included)
+#   eventkit-mcp version
+#   eventkit-mcp access|check [...]   run by the app through `open`, so macOS asks in the app's name
+#   eventkit-mcp serve|validate [...] passed on to the app, in this terminal (see Sources/eventkit-mcp/main.swift)
+#
+# Run it as the user whose Calendar and Reminders it serves, never with sudo. Only
+# `uninstall --force` calls sudo itself, for the files the .pkg put there as root. Needs nothing
+# beyond macOS itself: no Swift, Xcode or Command Line Tools.
+set -euo pipefail
+
+NAME="EventKit MCP"
+LABEL="nl.de-assistent.eventkit-mcp"
+SUPPORT="$HOME/Library/Application Support/eventkit-mcp"
+LOG="$HOME/Library/Logs/eventkit-mcp.log"
+AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
+DOMAIN="gui/$(id -u)"
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+fail() { echo "eventkit-mcp: $*" >&2; exit 1; }
+
+# Every path below is in HOME; without it, uninstall --purge would aim at /Library.
+[ -n "${HOME:-}" ] && [ -d "$HOME" ] || fail "HOME is not set to a folder"
+
+# The app: EVENTKIT_MCP_APP, else the newest of the one the LaunchAgent points to, the one from the
+# .pkg and a build from source (install.sh); on equal versions in that order.
+SYSTEM_APP="/Library/Application Support/eventkit-mcp/$NAME.app"
+# The rest of what the .pkg installs, and its receipt.
+SYSTEM_COMMAND="/usr/local/bin/eventkit-mcp"
+PKG_ID="nl.de-assistent.eventkit-mcp.pkg"
+USER_APP="$SUPPORT/$NAME.app"
+
+app_version() {
+  plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0
+}
+
+# The app the installed LaunchAgent starts, if there is one.
+agent_app() {
+  local program
+  program="$(plutil -extract ProgramArguments.0 raw -o - "$AGENT" 2>/dev/null)" || return 0
+  echo "${program%/Contents/MacOS/eventkit-mcp}"
+}
+
+find_app() {
+  local candidate best="" best_version="" version
+  if [ -n "${EVENTKIT_MCP_APP:-}" ]; then
+    [ -x "$EVENTKIT_MCP_APP/Contents/MacOS/eventkit-mcp" ] && { echo "$EVENTKIT_MCP_APP"; return; }
+  fi
+  for candidate in "$(agent_app)" "$SYSTEM_APP" "$USER_APP"; do
+    [ -n "$candidate" ] && [ -x "$candidate/Contents/MacOS/eventkit-mcp" ] || continue
+    version="$(app_version "$candidate")"
+    if [ -z "$best" ] || [ "$(printf '%s\n%s\n' "$best_version" "$version" | sort -V | tail -n 1)" != "$best_version" ]; then
+      best="$candidate"
+      best_version="$version"
+    fi
+  done
+  [ -n "$best" ] && { echo "$best"; return; }
+  fail "$NAME.app not found in /Library/Application Support/eventkit-mcp or ~/Library/Application Support/eventkit-mcp; install the .pkg from the latest release"
+}
+
+# How to tell the user to run this command: by name when it is on the PATH (the .pkg), else by
+# its full path (a build from source keeps it in the app's Resources).
+command_name() {
+  if command -v eventkit-mcp >/dev/null 2>&1; then
+    echo "eventkit-mcp"
+  else
+    local app
+    app="$(find_app 2>/dev/null)" || app=""
+    if [ -x "$app/Contents/Resources/eventkit-mcp" ]; then
+      printf '%q' "$app/Contents/Resources/eventkit-mcp"
+    else
+      printf '%q' "$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+    fi
+  fi
+}
+
+port() {
+  plutil -extract port raw -o - "$SUPPORT/config.json" 2>/dev/null || echo 8790
+}
+
+# The pid launchd runs the service as, empty when it is not running.
+agent_pid() {
+  launchctl print "$DOMAIN/$LABEL" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' | head -n 1 || true
+}
+
+# This user's service is the one that listens on the port: on a Mac with more than one user,
+# another user's service on the same port also answers /health.
+own_service() {
+  local pid
+  pid="$(agent_pid)"
+  [ -n "$pid" ] || return 1
+  lsof -nP -a -p "$pid" -iTCP:"$(port)" -sTCP:LISTEN >/dev/null 2>&1
+}
+
+# Answers /health with 200 on the port, and it is this user's service.
+healthy() {
+  curl -fsS --max-time 3 "http://127.0.0.1:$(port)/health" >/dev/null 2>&1 || return 1
+  own_service
+}
+
+# Runs a command of the app through `open`, so macOS asks for access in the app's name (with the
+# texts from its Info.plist) instead of in the name of Terminal. Prints what it printed.
+run_app() {
+  local app="$1"; shift
+  local out status
+  out="$(mktemp)"
+  status=0
+  open -W -n --stdout "$out" --stderr "$out" "$app" --args "$@" || status=$?
+  cat "$out"
+  RUN_OUTPUT="$(cat "$out")"
+  rm -f "$out"
+  return "$status"
+}
+
+# Waits until a service is no longer loaded: `launchctl bootout` returns before it is gone.
+wait_gone() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl print "$DOMAIN/$1" >/dev/null 2>&1 || return 0
+    sleep 1
+  done
+}
+
+# Starts a LaunchAgent from its plist. A `bootstrap` right after a `bootout` fails with
+# "5: Input/output error", so try it a few times.
+bootstrap_agent() {
+  local plist="$1"
+  for _ in 1 2 3 4 5; do
+    launchctl bootstrap "$DOMAIN" "$plist" 2>/dev/null && return 0
+    sleep 2
+  done
+  launchctl bootstrap "$DOMAIN" "$plist"
+}
+
+# Stops the LaunchAgent and starts it again from $AGENT. Returns non-zero when it cannot start.
+restart_agent() {
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  wait_gone "$LABEL"
+  bootstrap_agent "$AGENT"
+}
+
+# Text for inside an XML element of the plist: &, < and > as entities, the rest as it is.
+xml_text() {
+  local s="$1"
+  s=${s//&/"&amp;"}
+  s=${s//</"&lt;"}
+  s=${s//>/"&gt;"}
+  printf '%s' "$s"
+}
+
+# Writes $AGENT from the app's template. Plain string replacement rather than sed, so a path with
+# #, &, \ or / in it arrives as it is. The replacements are quoted and the assignments are not:
+# bash 5.2 would read an unquoted & as the matched text, and bash 3.2 keeps the quotes of a
+# replacement inside a double-quoted expansion.
+write_agent() {
+  local app="$1" plist app_xml log_xml
+  plist="$(cat "$app/Contents/Resources/$LABEL.plist")"
+  app_xml="$(xml_text "$app")"
+  log_xml="$(xml_text "$LOG")"
+  plist=${plist//__APP__/"$app_xml"}
+  plist=${plist//__LOG__/"$log_xml"}
+  printf '%s\n' "$plist" > "$AGENT"
+}
+
+cmd_install() {
+  [ "$(id -u)" -ne 0 ] || fail "run it as yourself, not with sudo"
+  [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 14 ] || fail "needs macOS 14 or later"
+  local app me
+  app="$(find_app)"
+  me="$(command_name)"
+  echo "$NAME: $app"
+
+  say "1. Config and token: $SUPPORT"
+  mkdir -p "$SUPPORT"
+  chmod 700 "$SUPPORT"
+  # config.json is never written, copied or replaced by install itself. config.example.json is
+  # only made when it is not there yet, so an edited example stays as well.
+  if [ ! -f "$SUPPORT/config.example.json" ]; then
+    cp "$app/Contents/Resources/config.example.json" "$SUPPORT/config.example.json"
+  fi
+  if [ ! -f "$SUPPORT/config.json" ]; then
+    # The window makes config.json when the first person gets a calendar or list. Through `open`,
+    # like access, so macOS asks for Calendar and Reminders in the app's name; `open -W` waits
+    # until the window is closed. Over SSH it depends on the Mac: with nobody logged in at its screen
+    # no window appears and it returns without a file; with this user logged in there, the window
+    # opens on that screen and this waits for it.
+    echo "There is no config.json yet. The settings window opens on this Mac now: add the people"
+    echo "who use the assistant, choose their calendars and lists, then close the window."
+    run_app "$app" settings || true
+    if [ ! -f "$SUPPORT/config.json" ]; then
+      echo "There is still no config.json. Run $me install again at the Mac itself (not over SSH) and"
+      echo "add the people in the window, or write config.json by hand from the example and run it again:"
+      echo "  cp \"$SUPPORT/config.example.json\" \"$SUPPORT/config.json\""
+      echo "  open -e \"$SUPPORT/config.json\""
+      fail "install is not finished: no service was installed, started or changed."
+    fi
+  fi
+  if [ ! -f "$SUPPORT/token" ]; then
+    (umask 077 && openssl rand -hex 32 > "$SUPPORT/token")
+    echo "Made a new token in $SUPPORT/token."
+  fi
+  chmod 600 "$SUPPORT/token"
+
+  say "2. Access to Calendar and Reminders"
+  # The first time, macOS shows two dialogs on this Mac: allow both.
+  # `open` does not pass on the app's exit status, so each step must print its final line
+  # (ACCESS OK, CHECK OK or CHECK WARNINGS); anything else stops install before any service is
+  # touched.
+  run_app "$app" access || true
+  if grep -q "NOT allowed" <<<"$RUN_OUTPUT"; then exit 1; fi
+  if ! grep -qx "ACCESS OK" <<<"$RUN_OUTPUT"; then
+    fail "could not confirm access to Calendar and Reminders (see the output above); run this again at the Mac itself, not over SSH. The running service was not changed."
+  fi
+  run_app "$app" check || true
+  if grep -qx "CHECK WARNINGS" <<<"$RUN_OUTPUT"; then
+    # Not a reason to stop: the service leaves such entries out, and they are removed in the window.
+    echo "Some lists or calendars in config.json are not on this Mac, have a name more than one has, or cannot be changed (see above). The service leaves them out. Remove or choose them again with: $me settings"
+    # A person with nothing usable gets nothing from the service; say so again where it is seen.
+    grep '^NOTHING USABLE ' <<<"$RUN_OUTPUT" || true
+  elif ! grep -qx "CHECK OK" <<<"$RUN_OUTPUT"; then
+    fail "the check did not finish (see the output above); fix config.json and run this again. The running service was not changed."
+  fi
+
+  say "3. Start at login: $AGENT"
+  mkdir -p "$(dirname "$AGENT")" "$(dirname "$LOG")"
+  write_agent "$app"
+  if ! restart_agent; then
+    fail "could not start the LaunchAgent; try: launchctl bootstrap $DOMAIN \"$AGENT\""
+  fi
+  for _ in 1 2 3 4 5 6 7 8 9 10; do healthy && break; sleep 1; done
+  if healthy; then
+    echo "Running on http://127.0.0.1:$(port)/mcp. Log: $LOG"
+  else
+    # The LaunchAgent stays loaded: a service that is only slow, or that listens on another
+    # address than this check asks, keeps running. One that cannot start is tried again by
+    # launchd every 10 seconds, so say how to stop it.
+    fail "not answering on port $(port), or the service on it is not this user's; see $LOG. The LaunchAgent is still loaded, and launchd keeps trying a service that fails to start; stop it with: $me uninstall. If another user on this Mac uses the same port, give each user their own \"port\" in config.json."
+  fi
+
+  say "Done"
+  cat <<TXT
+The token for the MCP client is in:
+  $SUPPORT/token
+A client that runs as another user on this Mac needs its own copy of that file.
+Change which calendars and lists each person may use with: $me settings
+TXT
+}
+
+cmd_status() {
+  local app=""
+  app="$(find_app 2>/dev/null)" || true
+  echo "App:          ${app:-not found}"
+  [ -n "$app" ] && echo "Version:      $(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist" 2>/dev/null || echo '?')"
+  echo "Config:       $SUPPORT/config.json $([ -f "$SUPPORT/config.json" ] && echo '(present)' || echo '(missing)')"
+  echo "Token:        $SUPPORT/token $([ -f "$SUPPORT/token" ] && echo '(present)' || echo '(missing)')"
+  if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+    echo "LaunchAgent:  $LABEL loaded (starts $(agent_app))"
+  else
+    echo "LaunchAgent:  $LABEL not loaded (run: $(command_name) install)"
+  fi
+  # Any answer counts here, also a 503: its body says what is wrong.
+  local response="" code running body reason
+  if own_service; then
+    response="$(curl -sS --max-time 3 -i "http://127.0.0.1:$(port)/health" 2>/dev/null | tr -d '\r')" || response=""
+  fi
+  if [ -z "$response" ]; then
+    echo "Server:       not answering, or not this user's service on port $(port) (log: $LOG)"
+  else
+    code="$(sed -n '1s#^HTTP/[^ ]* \([0-9]*\).*#\1#p' <<<"$response")"
+    # The version the running process reports, which differs from the app on disk until
+    # `eventkit-mcp install` restarts it after an update.
+    running="$(sed -n 's#^[Ss]erver: eventkit-mcp/##p' <<<"$response")"
+    body="$(sed '1,/^$/d' <<<"$response")"
+    if [ "$code" = 503 ]; then
+      # A JSON-RPC error; its message says why.
+      reason="$(sed -n 's#.*"message" *: *"\([^"]*\)".*#\1#p' <<<"$body" | sed 's#\\/#/#g')"
+      echo "Server:       running${running:+ version $running}, but /health answers 503: ${reason:-$body} (log: $LOG)"
+    elif [ "$code" != 200 ]; then
+      echo "Server:       running${running:+ version $running}, but /health answers ${code:-something unexpected} (log: $LOG)"
+    elif grep -qx "config: not loaded" <<<"$body"; then
+      echo "Server:       running${running:+ version $running}, but config.json does not load, so /mcp answers 503 (log: $LOG)"
+    else
+      echo "Server:       answering on http://127.0.0.1:$(port)/mcp${running:+, running version $running}"
+    fi
+  fi
+  return 0
+}
+
+# `access` and `check` go through `open`, like install does, so macOS asks for access in the app's
+# name and not in the name of the terminal (or of sshd). `open` does not pass on the exit status,
+# so the final line the app prints decides it.
+cmd_app() {
+  local command="$1" ok app
+  [ "$command" = access ] && ok="ACCESS OK" || ok="CHECK OK"
+  app="$(find_app)"
+  run_app "$app" "$@" || true
+  grep -qx "$ok" <<<"$RUN_OUTPUT" || exit 1
+}
+
+cmd_uninstall() {
+  local mode="${1:-}" system_dir
+  case "$mode" in
+    "" | --purge | --force) ;;
+    *) fail "unknown option $mode; use: $(command_name) uninstall [--purge | --force]" ;;
+  esac
+  # As root, HOME and the LaunchAgent would be root's, and nothing of this user would be removed.
+  [ "$mode" != "--force" ] || [ "$(id -u)" -ne 0 ] || fail "run it as yourself, not with sudo; it asks for sudo where it needs it"
+  system_dir="$(dirname "$SYSTEM_APP")"
+
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  rm -f "$AGENT"
+  echo "Stopped; removed $AGENT."
+  if [ -n "$mode" ]; then
+    rm -rf "$SUPPORT" "$LOG"
+    echo "Removed $SUPPORT (with a build from source in it) and the log."
+  else
+    echo "Config and token stay in $SUPPORT (eventkit-mcp uninstall --purge removes them)."
+  fi
+
+  if [ "$mode" != "--force" ]; then
+    if [ -d "$SYSTEM_APP" ]; then
+      echo "The .pkg's files stay; eventkit-mcp uninstall --force removes everything, or by hand: sudo rm -rf \"$system_dir\" $SYSTEM_COMMAND"
+    fi
+    return 0
+  fi
+
+  # What macOS remembers for the app: without this, a later install has access without asking.
+  # The bundle identifier is the LaunchAgent's label. Nothing to reset is not an error.
+  tccutil reset Calendar "$LABEL" >/dev/null 2>&1 || true
+  tccutil reset Reminders "$LABEL" >/dev/null 2>&1 || true
+  echo "Withdrew the access to Calendar and Reminders."
+
+  # The .pkg's files are root's, so these need sudo; a build from source has none of them. This
+  # command removes itself here: bash keeps the file it is reading open, so it runs on to the end.
+  local receipt=""
+  pkgutil --pkg-info "$PKG_ID" >/dev/null 2>&1 && receipt=yes
+  if [ -e "$system_dir" ] || [ -e "$SYSTEM_COMMAND" ] || [ -n "$receipt" ]; then
+    echo "The .pkg's files belong to root: sudo may ask for your password."
+    if ! sudo rm -rf "$system_dir" "$SYSTEM_COMMAND"; then
+      fail "could not remove the .pkg's files; what is above is done. By hand: sudo rm -rf \"$system_dir\" $SYSTEM_COMMAND"
+    fi
+    echo "Removed $system_dir and $SYSTEM_COMMAND."
+    if [ -n "$receipt" ]; then
+      sudo pkgutil --forget "$PKG_ID" >/dev/null || fail "could not remove the .pkg's receipt; by hand: sudo pkgutil --forget $PKG_ID"
+      echo "Removed the .pkg's receipt."
+    fi
+  fi
+  echo "Nothing of $NAME is left on this Mac for this user."
+  return 0
+}
+
+case "${1:-help}" in
+  install) cmd_install ;;
+  status) cmd_status ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
+  settings)
+    app="$(find_app)"
+    # Started through `open`, the window cannot say that config.json does not load: it would just
+    # not appear. So read it here first (no access to Calendar or Reminders needed for that).
+    # Without a config.json the window opens empty, to add the first person; a symbolic link to
+    # nothing is not "without" and is refused here.
+    if [ -e "$SUPPORT/config.json" ] || [ -L "$SUPPORT/config.json" ]; then
+      "$app/Contents/MacOS/eventkit-mcp" validate >/dev/null || fail "fix config.json first (see above)"
+    fi
+    open "$app" ;;
+  version | --version) app="$(find_app)"; plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist" ;;
+  serve | validate) app="$(find_app)"; exec "$app/Contents/MacOS/eventkit-mcp" "$@" ;;
+  access | check) cmd_app "$@" ;;
+  help | -h | --help) sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *) fail "unknown command $1; try: eventkit-mcp help" ;;
+esac

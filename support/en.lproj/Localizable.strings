@@ -1,0 +1,89 @@
+/* The settings window in English, the base language (Sources/eventkit-mcp/Settings.swift). The
+   key is the English text, so every value is its key. The file must still be here: without it
+   the app would have no English localization, and a Mac set to English would get Dutch.
+   nl.lproj/Localizable.strings has the same keys; Tests/EventKitMCPCoreTests/LocalizationTests.swift
+   checks both files against each other and against Settings.swift. */
+
+/* The window, its toolbar and the menu */
+"Access" = "Access";
+"Person" = "Person";
+"Who you are setting access for" = "Who you are setting access for";
+"Add person" = "Add person";
+"Add person…" = "Add person…";
+"First choose something for %@, or discard that draft" = "First choose something for %@, or discard that draft";
+"Rename…" = "Rename…";
+"Discard draft" = "Discard draft";
+"Remove %@…" = "Remove %@…";
+"Rename %@ or remove %@" = "Rename %@ or remove %@";
+
+/* The subtitle */
+"No one added yet" = "No one added yet";
+"Not saved" = "Not saved";
+"Not saved yet" = "Not saved yet";
+"Changes apply immediately" = "Changes apply immediately";
+"Saved at %@" = "Saved at %@";
+
+/* The first start, and before the calendars are read */
+"Add the people for whom your assistant may use calendars and reminders, and choose which ones for each person. config.json is created as soon as the first person has a calendar or list." = "Add the people for whom your assistant may use calendars and reminders, and choose which ones for each person. config.json is created as soon as the first person has a calendar or list.";
+"No access" = "No access";
+"Reading calendars and lists…" = "Reading calendars and lists…";
+
+/* Removing a person */
+"Remove %@?" = "Remove %@?";
+"Remove" = "Remove";
+"Cancel" = "Cancel";
+"%@ and the chosen calendars and lists are removed from config.json. After that, your assistant can no longer do anything for %@." = "%@ and the chosen calendars and lists are removed from config.json. After that, your assistant can no longer do anything for %@.";
+
+/* A person who is not saved yet */
+"%@ is not saved yet" = "%@ is not saved yet";
+"Choose at least one calendar or reminder list below; then %@ is saved, with the ID %@. If you close the window before that, %@ is dropped." = "Choose at least one calendar or reminder list below; then %@ is saved, with the ID %@. If you close the window before that, %@ is dropped.";
+
+/* A calendar or list in config.json that is not exactly one on this Mac */
+"Calendar" = "Calendar";
+"Calendar (read)" = "Calendar (read)";
+"Reminder list" = "Reminder list";
+"More than one has this name, so none of them is used. Choose the right one below, then remove this one." = "More than one has this name, so none of them is used. Choose the right one below, then remove this one.";
+"Not found on this Mac. Kept in case the account comes back." = "Not found on this Mac. Kept in case the account comes back.";
+"Remove this from the choice for %@" = "Remove this from the choice for %@";
+"%@ (more than one with this name)" = "%@ (more than one with this name)";
+"%@ (not found)" = "%@ (not found)";
+
+/* Where new events and reminders go */
+"New events and reminders" = "New events and reminders";
+"Your assistant puts new items here when %@ does not name a calendar or list." = "Your assistant puts new items here when %@ does not name a calendar or list.";
+"No writable calendar" = "No writable calendar";
+"No list chosen" = "No list chosen";
+
+/* The calendars and lists, per account */
+"Calendars in %@" = "Calendars in %@";
+"Reminders in %@" = "Reminders in %@";
+"Read" = "Read";
+"Read and write" = "Read and write";
+"Read-only" = "Read-only";
+"Other" = "Other";
+"Subscriptions" = "Subscriptions";
+"Show other accounts" = "Show other accounts";
+"Accounts nobody uses are at the bottom." = "Accounts nobody uses are at the bottom.";
+"Not shown because nobody uses them: %@." = "Not shown because nobody uses them: %@.";
+
+/* Adding and renaming a person */
+"Name" = "Name";
+"For example, Sam" = "For example, Sam";
+"ID" = "ID";
+"The ID is what your assistant sends for this person (X-Assistent-User), so use the ID your assistant knows them by. Only letters without accents, digits, -, _ and .; it cannot be changed after adding." = "The ID is what your assistant sends for this person (X-Assistent-User), so use the ID your assistant knows them by. Only letters without accents, digits, -, _ and .; it cannot be changed after adding.";
+"Add" = "Add";
+"Rename" = "Rename";
+"The name is what this window shows. The ID, %@, stays the same." = "The name is what this window shows. The ID, %@, stays the same.";
+"Save" = "Save";
+
+/* Why a change was not saved */
+"%@ is not saved: %@" = "%@ is not saved: %@";
+"Choose at least one calendar or list for %@. Until then, the previous choice stays in effect." = "Choose at least one calendar or list for %@. Until then, the previous choice stays in effect.";
+"Not saved: %@. The previous choice stays in effect." = "Not saved: %@. The previous choice stays in effect.";
+"Name not changed: %@" = "Name not changed: %@";
+"Not removed: %@" = "Not removed: %@";
+"enter a name" = "enter a name";
+"enter an ID" = "enter an ID";
+"only letters without accents, digits, -, _ and . can be in an ID" = "only letters without accents, digits, -, _ and . can be in an ID";
+"the ID %@ is already in use" = "the ID %@ is already in use";
+"%@ is the only person. Without people the service refuses every request; add someone else first." = "%@ is the only person. Without people the service refuses every request; add someone else first.";

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>nl.de-assistent.eventkit-mcp</string>
+  <key>CFBundleName</key><string>EventKit MCP</string>
+  <key>CFBundleDisplayName</key><string>EventKit MCP</string>
+  <key>CFBundleExecutable</key><string>eventkit-mcp</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <!-- Filled in from VERSION when the app is assembled (support/make-app.sh). -->
+  <key>CFBundleShortVersionString</key><string>__VERSION__</string>
+  <key>CFBundleVersion</key><string>__VERSION__</string>
+  <!-- English is the base language; Dutch is in Contents/Resources/nl.lproj (from support/).
+       macOS picks the one that matches its language, and English for any other. -->
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>nl</string></array>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <!-- No Dock icon, no menu bar: it is a background service. -->
+  <key>LSUIElement</key><true/>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>EventKit MCP reads and changes your calendars when your assistant asks for it.</string>
+  <key>NSRemindersFullAccessUsageDescription</key>
+  <string>EventKit MCP reads and changes your reminders when your assistant asks for it.</string>
+</dict>
+</plist>

@@ -1,0 +1,19 @@
+{
+  "host": "127.0.0.1",
+  "port": 8790,
+  "timeZone": "Europe/Amsterdam",
+  "users": {
+    "alex": {
+      "name": "Alex",
+      "reminderLists": ["Alex", "Family"],
+      "calendars": ["Family", "Alex"],
+      "readOnlyCalendars": []
+    },
+    "sam": {
+      "name": "Sam",
+      "reminderLists": ["Sam", "Family"],
+      "calendars": ["Family", "Sam"],
+      "readOnlyCalendars": []
+    }
+  }
+}

@@ -1,0 +1,132 @@
+import EventKitMCPCore
+import Foundation
+
+/// In-memory stand-in for EventKit. Like the real store, it checks `StoreCall` right before it
+/// changes anything.
+public actor FakeStore: AgendaStore {
+    public var lists: [CalendarInfo]
+    public var calendarInfos: [CalendarInfo]
+    public var reminderItems: [Reminder] = []
+    public var eventItems: [Event] = []
+    /// Lists and calendars that go away between the tool's lookup and the save, by identifier.
+    public var gone: Set<String> = []
+    /// The time zone each call that reads or writes dates was given, in order.
+    public var zones: [String] = []
+    /// How long `reminderLists()` takes, to keep a request busy.
+    public private(set) var delay = Duration.zero
+    private var next = 1
+
+    /// Lists and calendars in iCloud whose identifier is their title. `readOnly` are calendars
+    /// Apple Calendar does not let us change (subscriptions, birthdays).
+    public init(lists: [String], calendars: [String], readOnly: Set<String> = []) {
+        self.lists = lists.map { CalendarInfo(id: $0, title: $0, account: "iCloud") }
+        self.calendarInfos = calendars.map {
+            CalendarInfo(id: $0, title: $0, account: "iCloud", writable: !readOnly.contains($0))
+        }
+    }
+
+    public init(lists: [CalendarInfo], calendars: [CalendarInfo]) {
+        self.lists = lists
+        self.calendarInfos = calendars
+    }
+
+    private func newID(_ prefix: String) -> String {
+        defer { next += 1 }
+        return "\(prefix)\(next)"
+    }
+
+    public func seed(_ reminder: Reminder) { reminderItems.append(reminder) }
+    public func seed(_ event: Event) { eventItems.append(event) }
+    public func remove(_ id: String) { gone.insert(id) }
+    public func hold(for delay: Duration) { self.delay = delay }
+
+    public func reminderLists() async throws -> [CalendarInfo] {
+        if delay > .zero { try await Task.sleep(for: delay) }
+        return lists
+    }
+
+    public func reminders(lists: [String], includeCompleted: Bool, timeZone: TimeZone) async throws -> [Reminder] {
+        zones.append(timeZone.identifier)
+        return reminderItems.filter { lists.contains($0.listID) && (includeCompleted || !$0.completed) }
+    }
+
+    public func reminder(id: String, timeZone: TimeZone) async throws -> Reminder? {
+        zones.append(timeZone.identifier)
+        return reminderItems.first { $0.id == id }
+    }
+
+    public func addReminder(_ new: NewReminder, timeZone: TimeZone) async throws -> Reminder {
+        zones.append(timeZone.identifier)
+        guard !gone.contains(new.listID) else { throw StoreError.listGone(new.listID) }
+        guard lists.contains(where: { $0.id == new.listID }) else { throw StoreError.noSuchList(new.listID) }
+        try StoreCall.checkNotCancelled()
+        let r = Reminder(
+            id: newID("r"), title: new.title, listID: new.listID, due: new.due, notes: new.notes, priority: new.priority)
+        reminderItems.append(r)
+        return r
+    }
+
+    public func updateReminder(id: String, _ change: ReminderChange, timeZone: TimeZone) async throws -> Reminder {
+        zones.append(timeZone.identifier)
+        guard let i = reminderItems.firstIndex(where: { $0.id == id }) else { throw StoreError.notFound(id) }
+        var r = reminderItems[i]
+        if let v = change.title { r.title = v }
+        if let v = change.listID { r.listID = v }
+        if change.clearDue { r.due = nil } else if let v = change.due { r.due = v }
+        if let v = change.notes { r.notes = v }
+        if let v = change.priority { r.priority = v }
+        if let v = change.completed { r.completed = v }
+        try StoreCall.checkNotCancelled()
+        reminderItems[i] = r
+        return r
+    }
+
+    public func deleteReminder(id: String) async throws {
+        try StoreCall.checkNotCancelled()
+        reminderItems.removeAll { $0.id == id }
+    }
+
+    public func calendars() async throws -> [CalendarInfo] { calendarInfos }
+
+    public func events(calendars: [String], from: Date, to: Date, timeZone: TimeZone) async throws -> [Event] {
+        zones.append(timeZone.identifier)
+        return eventItems.filter { calendars.contains($0.calendarID) && $0.start < to && $0.end > from }
+    }
+
+    public func event(id: String, timeZone: TimeZone) async throws -> Event? {
+        zones.append(timeZone.identifier)
+        return eventItems.first { $0.id == id }
+    }
+
+    public func addEvent(_ new: NewEvent, timeZone: TimeZone) async throws -> Event {
+        zones.append(timeZone.identifier)
+        guard !gone.contains(new.calendarID) else { throw StoreError.calendarGone(new.calendarID) }
+        try StoreCall.checkNotCancelled()
+        let e = Event(
+            id: newID("e"), title: new.title, calendarID: new.calendarID, start: new.start, end: new.end,
+            allDay: new.allDay, location: new.location, notes: new.notes)
+        eventItems.append(e)
+        return e
+    }
+
+    public func updateEvent(id: String, _ change: EventChange, timeZone: TimeZone) async throws -> Event {
+        zones.append(timeZone.identifier)
+        guard let i = eventItems.firstIndex(where: { $0.id == id }) else { throw StoreError.notFound(id) }
+        var e = eventItems[i]
+        if let v = change.title { e.title = v }
+        if let v = change.calendarID { e.calendarID = v }
+        if let v = change.start { e.start = v }
+        if let v = change.end { e.end = v }
+        if let v = change.allDay { e.allDay = v }
+        if let v = change.location { e.location = v }
+        if let v = change.notes { e.notes = v }
+        try StoreCall.checkNotCancelled()
+        eventItems[i] = e
+        return e
+    }
+
+    public func deleteEvent(id: String) async throws {
+        try StoreCall.checkNotCancelled()
+        eventItems.removeAll { $0.id == id }
+    }
+}

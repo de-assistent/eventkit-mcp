@@ -1,0 +1,89 @@
+/* The settings window in Dutch (Sources/eventkit-mcp/Settings.swift). The key is the English
+   text; en.lproj/Localizable.strings has the same keys. A %@ is a value filled in by the window
+   (a name, an id, a time, a reason); keep as many as the key has, in the same order.
+   Tests/EventKitMCPCoreTests/LocalizationTests.swift checks both files against each other and
+   against Settings.swift. */
+
+/* The window, its toolbar and the menu */
+"Access" = "Toegang";
+"Person" = "Persoon";
+"Who you are setting access for" = "Voor wie je de toegang instelt";
+"Add person" = "Persoon toevoegen";
+"Add person…" = "Persoon toevoegen…";
+"First choose something for %@, or discard that draft" = "Kies eerst iets voor %@, of gooi dat concept weg";
+"Rename…" = "Naam wijzigen…";
+"Discard draft" = "Concept weggooien";
+"Remove %@…" = "%@ verwijderen…";
+"Rename %@ or remove %@" = "Naam van %@ wijzigen of %@ verwijderen";
+
+/* The subtitle */
+"No one added yet" = "Nog niemand toegevoegd";
+"Not saved" = "Niet bewaard";
+"Not saved yet" = "Nog niet bewaard";
+"Changes apply immediately" = "Wijzigingen gelden meteen";
+"Saved at %@" = "Bewaard om %@";
+
+/* The first start, and before the calendars are read */
+"Add the people for whom your assistant may use calendars and reminders, and choose which ones for each person. config.json is created as soon as the first person has a calendar or list." = "Voeg de mensen toe voor wie je assistent agenda's en herinneringen mag gebruiken, en kies per persoon welke. config.json wordt gemaakt zodra de eerste persoon een agenda of lijst heeft.";
+"No access" = "Geen toegang";
+"Reading calendars and lists…" = "Agenda's en lijsten lezen…";
+
+/* Removing a person */
+"Remove %@?" = "%@ verwijderen?";
+"Remove" = "Verwijderen";
+"Cancel" = "Annuleren";
+"%@ and the chosen calendars and lists are removed from config.json. After that, your assistant can no longer do anything for %@." = "%@ en de keuze van agenda's en lijsten gaan uit config.json. Je assistent kan daarna niets meer voor %@ doen.";
+
+/* A person who is not saved yet */
+"%@ is not saved yet" = "%@ is nog niet bewaard";
+"Choose at least one calendar or reminder list below; then %@ is saved, with the ID %@. If you close the window before that, %@ is dropped." = "Kies hieronder minstens één agenda of herinneringenlijst; dan wordt %@ bewaard, met het id %@. Sluit je het venster eerder, dan vervalt %@.";
+
+/* A calendar or list in config.json that is not exactly one on this Mac */
+"Calendar" = "Agenda";
+"Calendar (read)" = "Agenda (lezen)";
+"Reminder list" = "Herinneringenlijst";
+"More than one has this name, so none of them is used. Choose the right one below, then remove this one." = "Meer dan één heeft deze naam, dus geen ervan wordt gebruikt. Kies hieronder de juiste en verwijder dan deze.";
+"Not found on this Mac. Kept in case the account comes back." = "Niet gevonden op deze Mac. Blijft bewaard voor als het account terugkomt.";
+"Remove this from the choice for %@" = "Haal dit weg uit de keuze van %@";
+"%@ (more than one with this name)" = "%@ (meer dan één met deze naam)";
+"%@ (not found)" = "%@ (niet gevonden)";
+
+/* Where new events and reminders go */
+"New events and reminders" = "Nieuwe afspraken en herinneringen";
+"Your assistant puts new items here when %@ does not name a calendar or list." = "Je assistent zet nieuwe afspraken en herinneringen hier neer als %@ geen agenda of lijst noemt.";
+"No writable calendar" = "Geen agenda om te wijzigen";
+"No list chosen" = "Geen lijst gekozen";
+
+/* The calendars and lists, per account */
+"Calendars in %@" = "Agenda's in %@";
+"Reminders in %@" = "Herinneringen in %@";
+"Read" = "Lezen";
+"Read and write" = "Lezen en wijzigen";
+"Read-only" = "Alleen te lezen";
+"Other" = "Overig";
+"Subscriptions" = "Abonnementen";
+"Show other accounts" = "Andere accounts tonen";
+"Accounts nobody uses are at the bottom." = "Accounts die niemand gebruikt, staan onderaan.";
+"Not shown because nobody uses them: %@." = "Niet getoond omdat niemand ze gebruikt: %@.";
+
+/* Adding and renaming a person */
+"Name" = "Naam";
+"For example, Sam" = "Bijvoorbeeld Sam";
+"ID" = "Id";
+"The ID is what your assistant sends for this person (X-Assistent-User), so use the ID your assistant knows them by. Only letters without accents, digits, -, _ and .; it cannot be changed after adding." = "Het id is wat je assistent voor deze persoon meestuurt (X-Assistent-User). Gebruik dus het id waaronder je assistent deze persoon kent. Alleen letters zonder accenten, cijfers, -, _ en .; na het toevoegen ligt het vast.";
+"Add" = "Toevoegen";
+"Rename" = "Naam wijzigen";
+"The name is what this window shows. The ID, %@, stays the same." = "De naam is wat dit venster toont. Het id, %@, blijft hetzelfde.";
+"Save" = "Bewaren";
+
+/* Why a change was not saved */
+"%@ is not saved: %@" = "%@ is niet bewaard: %@";
+"Choose at least one calendar or list for %@. Until then, the previous choice stays in effect." = "Kies voor %@ minstens één agenda of lijst. Tot dan blijft de vorige keuze gelden.";
+"Not saved: %@. The previous choice stays in effect." = "Niet bewaard: %@. De vorige keuze blijft gelden.";
+"Name not changed: %@" = "Naam niet gewijzigd: %@";
+"Not removed: %@" = "Niet verwijderd: %@";
+"enter a name" = "geef een naam";
+"enter an ID" = "geef een id";
+"only letters without accents, digits, -, _ and . can be in an ID" = "een id mag alleen letters zonder accenten, cijfers, -, _ en . hebben";
+"the ID %@ is already in use" = "het id %@ is al in gebruik";
+"%@ is the only person. Without people the service refuses every request; add someone else first." = "%@ is de enige persoon. Zonder personen weigert de dienst elk verzoek; voeg eerst iemand anders toe.";

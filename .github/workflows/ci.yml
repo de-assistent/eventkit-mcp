@@ -1,0 +1,201 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Runs for main wait for each other instead of running side by side, so a second push finds the
+# tag the first one made. Other runs are independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'main' || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    # The image with Xcode 27 (macOS 27), the Xcode a Mac has today: the tests then run with the
+    # compiler that builds the installer, and with the one a build from source uses. Its runners
+    # also start at once, where the macos-* ones were often not acquired at all. A fixed image,
+    # so a new one does not change what is built unannounced.
+    runs-on: xcode-27
+    if: github.event_name != 'push'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check the syntax of the shell scripts with the runner's bash
+        run: for script in install.sh scripts/*.sh support/*.sh support/eventkit-mcp; do bash -n "$script"; done
+      - name: Check the syntax of the app's Info.plist and strings files
+        # A broken strings file still builds; the app would then show its English keys.
+        run: plutil -lint support/Info.plist support/*.lproj/*.strings
+      - name: Test the eventkit-mcp command against stubs (temporary HOME, no launchctl)
+        run: scripts/test-installer.sh
+      - name: Use the newest release Xcode on the runner (fails below Swift 6.4, the lowest version tested)
+        run: scripts/select-xcode.sh
+      - run: swift build
+      - run: scripts/test.sh
+      - name: Build the installer (as the release does)
+        run: support/make-pkg.sh dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: eventkit-mcp-macos
+          path: dist/*
+
+  shellcheck:
+    # The macOS runners have no shellcheck; the Ubuntu runners have it preinstalled. The scripts are
+    # written for /bin/bash 3.2 on macOS, so shellcheck reads them as bash. No release waits on this job.
+    runs-on: ubuntu-latest
+    if: github.event_name != 'push'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: shellcheck
+        run: |
+          shellcheck --version | sed -n '2p'
+          shellcheck --shell=bash --severity=warning install.sh scripts/*.sh support/*.sh support/eventkit-mcp
+
+  check:
+    # A new version number on main is a release: when VERSION holds a version that has no tag, or
+    # a published release without an installer, the package job below builds, tests and
+    # publishes it. Merging without a new version releases nothing.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      state: ${{ steps.check.outputs.state }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Is this version released?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(tr -d "[:space:]" < VERSION)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          # An error reaching GitHub fails this job instead of reading as "no tag" or "no installer".
+          tags="$(git ls-remote --tags origin)"
+          # The commit of the tag; for an annotated tag the peeled ^{} line, which comes last.
+          tagged="$(awk -v r="refs/tags/v$VERSION" '$2 == r || $2 == r "^{}" { s = $1 } END { print s }' <<< "$tags")"
+          if [ -z "$tagged" ]; then
+            echo "state=new" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Fails when the tag has no release at all: that needs a person.
+          assets="$(gh release view "v$VERSION" --json assets --jq '.assets[].name')"
+          if grep -q '\.pkg$' <<< "$assets"; then
+            echo "v$VERSION is already released."
+            echo "state=released" >> "$GITHUB_OUTPUT"
+          elif [ "$tagged" = "$GITHUB_SHA" ]; then
+            echo "v$VERSION is tagged on this commit but its release has no installer."
+            echo "state=no-installer" >> "$GITHUB_OUTPUT"
+          else
+            # Building this commit would attach an installer of other code to that tag.
+            echo "v$VERSION is tagged on $tagged without an installer: re-run the run of that commit, or raise VERSION." >&2
+            exit 1
+          fi
+
+  package:
+    # The release: "EventKit MCP.app" in /Library/Application Support/eventkit-mcp and the command
+    # eventkit-mcp in /usr/local/bin, for Apple silicon. It is built and tested first, and the
+    # release is only published once it holds the installer, so a release never exists without
+    # one. Only for a version that is not released yet, so macOS minutes are spent once per release.
+    needs: check
+    if: needs.check.outputs.state == 'new' || needs.check.outputs.state == 'no-installer'
+    runs-on: xcode-27
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      # Whether this repository holds the Developer ID certificates. Secrets cannot be read in a
+      # step's `if`, so the answer is put here.
+      SIGNING: ${{ secrets.DEVELOPER_ID_P12_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: A public release must be signed
+        # Without the secrets the installer is signed ad hoc and macOS warns about it. That is
+        # accepted in a private copy only; the README of a public release promises a signed one.
+        if: ${{ env.SIGNING != 'true' && !github.event.repository.private }}
+        run: |
+          echo "::error::No DEVELOPER_ID_P12_BASE64 secret: a public release must be signed and notarized (see Releases in the README)."
+          exit 1
+      - name: Use the newest release Xcode on the runner (fails below Swift 6.4, the lowest version tested)
+        run: scripts/select-xcode.sh
+      - name: Test the eventkit-mcp command against stubs (temporary HOME, no launchctl)
+        run: scripts/test-installer.sh
+      - run: swift build
+      - run: scripts/test.sh
+      - name: Put the Developer ID certificates in a keychain of this job
+        if: ${{ env.SIGNING == 'true' }}
+        env:
+          P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+        run: |
+          # A signed installer that is not notarized still gets the warning, so both or neither.
+          if [ -z "$NOTARY_KEY_P8" ] || [ -z "$NOTARY_KEY_ID" ]; then
+            echo "::error::DEVELOPER_ID_P12_BASE64 is set, but NOTARY_KEY_P8 or NOTARY_KEY_ID is not."
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          # One .p12 with both certificates and their keys: Developer ID Application and Installer.
+          base64 --decode <<< "$P12_BASE64" > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -P "$P12_PASSWORD" -f pkcs12 -k "$KEYCHAIN" \
+            -T /usr/bin/codesign -T /usr/bin/productsign
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          # Lets codesign and productsign use the keys without a dialog nobody can answer.
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN"
+          # Fails here, with a clear message, when the .p12 misses one of the two.
+          identities="$(security find-identity -v "$KEYCHAIN")"
+          grep -q '"Developer ID Application: ' <<< "$identities" || { echo "::error::The .p12 holds no Developer ID Application certificate with its key."; exit 1; }
+          grep -q '"Developer ID Installer: ' <<< "$identities" || { echo "::error::The .p12 holds no Developer ID Installer certificate with its key."; exit 1; }
+          ( umask 077 && printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8" )
+          {
+            echo "CODESIGN_IDENTITY=Developer ID Application"
+            echo "INSTALLER_IDENTITY=Developer ID Installer"
+            echo "NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+          } >> "$GITHUB_ENV"
+      - name: Build the installer (signed and notarized when the certificates are there)
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: support/make-pkg.sh dist
+      - name: Remove the keychain and the notarization key
+        if: ${{ always() && env.SIGNING == 'true' }}
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/developer-id.p12"
+      - name: Checksums
+        run: cd dist && shasum -a 256 * > SHA256SUMS
+      - name: Attest the build
+        # Skipped in a private fork or copy, where GitHub may not offer attestations and the step
+        # would fail and stop the release.
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        with:
+          subject-path: dist/*
+      - name: Publish the release with its files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          STATE: ${{ needs.check.outputs.state }}
+        run: |
+          if [ "$STATE" = "no-installer" ]; then
+            gh release upload "v$VERSION" dist/*
+          else
+            # A draft left behind by an earlier failed run is replaced; a draft has no tag.
+            if [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2> /dev/null || true)" = "true" ]; then
+              gh release delete "v$VERSION" --yes
+            fi
+            # The notes say what built the installer; the generated notes follow them.
+            gh release create "v$VERSION" dist/* --draft --target "$GITHUB_SHA" --title "v$VERSION" \
+              --notes "Built with ${BUILT_WITH:-an unrecorded Xcode}." --generate-notes
+            gh release edit "v$VERSION" --draft=false
+          fi
