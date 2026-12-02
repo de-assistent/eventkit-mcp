@@ -24,7 +24,7 @@ jobs:
     runs-on: xcode-27
     if: github.event_name != 'push'
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check the syntax of the shell scripts with the runner's bash
         run: for script in install.sh scripts/*.sh support/*.sh support/eventkit-mcp; do bash -n "$script"; done
       - name: Check the syntax of the app's Info.plist and strings files
@@ -38,7 +38,7 @@ jobs:
       - run: scripts/test.sh
       - name: Build the installer (as the release does)
         run: support/make-pkg.sh dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: eventkit-mcp-macos
           path: dist/*
@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'push'
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck
         run: |
           shellcheck --version | sed -n '2p'
@@ -65,7 +65,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       state: ${{ steps.check.outputs.state }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Is this version released?
         id: check
         env:
@@ -112,7 +112,7 @@ jobs:
       # step's `if`, so the answer is put here.
       SIGNING: ${{ secrets.DEVELOPER_ID_P12_BASE64 != '' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: A public release must be signed
         # Without the secrets the installer is signed ad hoc and macOS warns about it. That is
         # accepted in a private copy only; the README of a public release promises a signed one.
@@ -178,7 +178,7 @@ jobs:
         # Skipped in a private fork or copy, where GitHub may not offer attestations and the step
         # would fail and stop the release.
         if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
       - name: Publish the release with its files
