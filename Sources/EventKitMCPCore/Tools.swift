@@ -47,17 +47,17 @@ public struct Tools: Sendable {
             ], required: [], kind: .read),
         tool(
             "reminders_add",
-            "Add a reminder to Apple Reminders. It syncs to this person's other devices through iCloud.",
+            "Add a reminder to Apple Reminders. It syncs to this person's other devices through iCloud. \(repeatHelp)",
             [
                 "title": prop("string", "What to be reminded of."),
                 "list": prop("string", "Reminder list. Default: this person's first list."),
                 "due": prop("string", "Due date: 2026-12-05 for a day, 2026-12-05T09:00 for a day and time (local time). A time also sets an alert."),
                 "notes": prop("string", "Extra notes."),
                 "priority": enumProp(Priority.allCases.map(\.rawValue), "Priority. Default none."),
-            ], required: ["title"], kind: .write),
+            ].merging(repeatProps(update: false)) { a, _ in a }, required: ["title"], kind: .write),
         tool(
             "reminders_update",
-            "Change a reminder, or mark it done with completed=true. Only the given fields change. A repeating reminder (recurring=true) is one item: a new due date moves the whole series.",
+            "Change a reminder, or mark it done with completed=true. Only the given fields change. A repeating reminder (recurring=true) is one item: a new due date moves the whole series. \(repeatHelp) A new `repeat` replaces the old rule; `interval` and `repeat_until` only go with `repeat`.",
             [
                 "id": prop("string", "The reminder id from reminders_list."),
                 "title": prop("string", "New title."),
@@ -66,7 +66,7 @@ public struct Tools: Sendable {
                 "notes": prop("string", "New notes (replaces the old ones)."),
                 "priority": enumProp(Priority.allCases.map(\.rawValue), "New priority."),
                 "completed": prop("boolean", "true marks it done, false opens it again."),
-            ], required: ["id"], kind: .update),
+            ].merging(repeatProps(update: true)) { a, _ in a }, required: ["id"], kind: .update),
         tool(
             "reminders_delete",
             "Delete a reminder for good. To finish one, use reminders_update with completed=true instead. Deleting a repeating reminder (recurring=true) removes the whole series.",
@@ -111,6 +111,19 @@ public struct Tools: Sendable {
             "Delete one event (for a repeating event: only this occurrence).",
             ["id": prop("string", "The event id from calendar_events.")], required: ["id"], kind: .delete),
     ]
+
+    private static let repeatHelp =
+        "To make it repeat, give `repeat` (daily, weekly, monthly or yearly), with `interval` for every so many (2 with weekly is every other week) and `repeat_until` for the last day; it needs a due date, the first time. The result shows `repeat`, `interval` and `repeat_until`."
+
+    private static func repeatProps(update: Bool) -> [String: Value] {
+        [
+            "repeat": update
+                ? prop("string", "Repeat: daily, weekly, monthly or yearly, counted from the due date. An empty string stops it repeating.")
+                : enumProp(Frequency.allCases.map(\.rawValue), "Repeat, counted from the due date. Needs `due`."),
+            "interval": prop("integer", "With `repeat`: every this many days, weeks, months or years. Default 1."),
+            "repeat_until": prop("string", "With `repeat`: the last day it may come back (2027-02-12, inclusive). Default: no end."),
+        ]
+    }
 
     private static let travelHelp =
         "Travel time (`travel`) blocks time before the event in Apple Calendar, from a start location. `auto` works it out with Apple Maps, arriving at the start: from `travel_from` when given, else from the location of the latest earlier appointment that day that ended at most \(Int(TravelRules.window / 3600)) hours before, else from `travel_home`. The result's `travel` says what was set, or why not; the event is saved either way."
@@ -305,9 +318,15 @@ public struct Tools: Sendable {
             guard let item = granted.item(first) else { throw unusable(first.description, granted, list: true) }
             list = item
         }
+        let due = try args.string("due").map(parseDue)
+        var recurrence: Recurrence?
+        if case .set(let rule) = try repeatRequest(args) {
+            try checkRepeat(rule, due: due)
+            recurrence = rule
+        }
         let new = NewReminder(
-            title: title, listID: list.info.id, due: try args.string("due").map(parseDue),
-            notes: try args.string("notes"), priority: try args.priority("priority") ?? .none)
+            title: title, listID: list.info.id, due: due,
+            notes: try args.string("notes"), priority: try args.priority("priority") ?? .none, recurrence: recurrence)
         return .object(["added": reminderValue(try await naming(granted, list: true) { try await store.addReminder(new, timeZone: dates.timeZone) }, granted)])
     }
 
@@ -331,6 +350,19 @@ public struct Tools: Sendable {
         change.notes = try args.string("notes")
         change.priority = try args.priority("priority")
         change.completed = try args.bool("completed")
+        let due = change.clearDue ? nil : change.due ?? current.due
+        switch try repeatRequest(args) {
+        case .set(let rule):
+            try checkRepeat(rule, due: due)
+            change.recurrence = rule
+        case .clear:
+            change.clearRecurrence = true
+        case nil:
+            if current.recurring && change.clearDue {
+                throw ToolError(
+                    "A repeating reminder needs a due date. To remove the due date, also stop the repeat with `repeat` set to an empty string")
+            }
+        }
         if change == ReminderChange() { throw ToolError("Nothing to change: give at least one field besides id") }
         let updated = try await naming(granted, list: true) { try await store.updateReminder(id: id, change, timeZone: dates.timeZone) }
         return .object(["updated": reminderValue(updated, granted)])
@@ -375,6 +407,51 @@ public struct Tools: Sendable {
                 : "\"\(name)\" is not one of this person's calendars: \(names)")
     }
 
+    /// What `repeat`, `interval` and `repeat_until` ask for; `nil` when none of them is given.
+    private enum RepeatRequest { case set(Recurrence), clear }
+
+    private func repeatRequest(_ args: Args) throws -> RepeatRequest? {
+        let interval = try args.int("interval")
+        let untilText = try args.string("repeat_until").flatMap {
+            $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0
+        }
+        guard let text = try args.string("repeat")?.trimmingCharacters(in: .whitespaces).lowercased() else {
+            if interval != nil || untilText != nil {
+                throw ToolError("`interval` and `repeat_until` need `repeat` (daily, weekly, monthly or yearly)")
+            }
+            return nil
+        }
+        if text.isEmpty || text == "none" {
+            if interval != nil || untilText != nil {
+                throw ToolError("`repeat` is empty, so `interval` and `repeat_until` have nothing to apply to")
+            }
+            return .clear
+        }
+        guard let frequency = Frequency(rawValue: text) else {
+            throw ToolError(
+                "`repeat` must be one of: \(Frequency.allCases.map(\.rawValue).joined(separator: ", ")), or an empty string to stop repeating")
+        }
+        let every = interval ?? 1
+        guard (1...999).contains(every) else { throw ToolError("`interval` must be a whole number from 1 to 999") }
+        var until: Date?
+        if let untilText {
+            let parsed = try parseDate(untilText)
+            // A day is inclusive: up to its last second.
+            until = parsed.isDay ? dates.startOfDay(1, after: parsed.date).addingTimeInterval(-1) : parsed.date
+        }
+        return .set(Recurrence(frequency: frequency, interval: every, until: until))
+    }
+
+    /// A rule needs a due date to count from, and its end must not come before that.
+    private func checkRepeat(_ rule: Recurrence, due: DueDate?) throws {
+        guard let due else {
+            throw ToolError("A repeating reminder needs a due date (`due`): the first time it comes back")
+        }
+        if let until = rule.until, until < due.date {
+            throw ToolError("`repeat_until` is before the due date")
+        }
+    }
+
     private func parseDue(_ text: String) throws -> DueDate {
         guard let parsed = dates.parse(text) else { throw ToolError(dates.problem(text)) }
         return DueDate(date: parsed.date, hasTime: !parsed.isDay)
@@ -392,6 +469,12 @@ public struct Tools: Sendable {
         if let notes = r.notes, !notes.isEmpty { o["notes"] = .string(Self.notes(notes, short: shortNotes)) }
         if r.priority != .none { o["priority"] = .string(r.priority.rawValue) }
         if r.recurring { o["recurring"] = .bool(true) }
+        if let rule = r.recurrence {
+            o["repeat"] = .string(rule.frequency.rawValue)
+            o["interval"] = .int(rule.interval)
+            if let until = rule.until { o["repeat_until"] = .string(dates.formatDay(until)) }
+            if let count = rule.count { o["repeat_count"] = .int(count) }
+        }
         return .object(o)
     }
 
@@ -688,6 +771,15 @@ struct Args {
         if let b = v.boolValue { return b }
         if let s = v.stringValue?.lowercased(), ["true", "false"].contains(s) { return s == "true" }
         throw ToolError("`\(key)` must be true or false")
+    }
+
+    /// A whole number, also when the client sends it as `2.0` or `"2"`.
+    func int(_ key: String) throws -> Int? {
+        guard let v = values[key], v != .null else { return nil }
+        if let i = v.intValue { return i }
+        if let d = v.doubleValue, d.rounded() == d, abs(d) < 1e9 { return Int(d) }
+        if let s = v.stringValue, let i = Int(s.trimmingCharacters(in: .whitespaces)) { return i }
+        throw ToolError("`\(key)` must be a whole number")
     }
 
     func priority(_ key: String) throws -> Priority? {

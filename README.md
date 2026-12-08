@@ -276,6 +276,24 @@ another one, and in a zone where a day can start at 01:00 (where daylight saving
 midnight). A repeating event has an id per occurrence, and changes apply to that occurrence
 only. The id stays good when the occurrence is moved, also far from its place in the series.
 
+### Repeating reminders
+
+`reminders_add` and `reminders_update` can make a reminder repeat, as "Repeat" in the Reminders
+app does:
+
+| Input | Meaning |
+|---|---|
+| `repeat` | `daily`, `weekly`, `monthly` or `yearly`, counted from the due date. On `reminders_update` an empty string stops the repeat, and a new value replaces the old rule whole. |
+| `interval` | Every this many days, weeks, months or years (`2` with `weekly` is every other week). Default 1. |
+| `repeat_until` | The last day it may come back, inclusive (`2027-02-12`). Default: no end. |
+
+A repeating reminder needs a due date, the first time; removing the due date of one needs
+`repeat` set to an empty string in the same call. `interval` and `repeat_until` only go with
+`repeat`. `reminders_list` shows `repeat`, `interval`, `repeat_until` (or `repeat_count` for a
+rule that ends after a number of times) on a repeating reminder; a rule made in the Reminders
+app with more in it, such as certain weekdays, shows as its frequency and interval only.
+Calendar events do not take a repeat yet: their changes apply to one occurrence.
+
 ### Travel time
 
 `calendar_add_event` and `calendar_update_event` can set the travel time Apple Calendar shows

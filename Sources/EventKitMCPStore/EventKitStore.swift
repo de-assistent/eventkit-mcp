@@ -134,6 +134,7 @@ public actor EventKitStore: AgendaStore {
         reminder.notes = new.notes
         reminder.priority = Self.ekPriority(new.priority)
         setDue(reminder, new.due, in: zone)
+        if let rule = new.recurrence { reminder.recurrenceRules = [Self.ekRule(rule)] }
         try StoreCall.checkNotCancelled()
         try store.save(reminder, commit: true)
         return Self.convert(reminder, timeZone: zone)
@@ -154,6 +155,11 @@ public actor EventKitStore: AgendaStore {
         if let notes = change.notes { reminder.notes = notes }
         if let priority = change.priority { reminder.priority = Self.ekPriority(priority) }
         if let completed = change.completed { reminder.isCompleted = completed }
+        if change.clearRecurrence {
+            reminder.recurrenceRules = nil
+        } else if let rule = change.recurrence {
+            reminder.recurrenceRules = [Self.ekRule(rule)]
+        }
         try StoreCall.checkNotCancelled()
         try store.save(reminder, commit: true)
         return Self.convert(reminder, timeZone: zone)
@@ -245,8 +251,42 @@ public actor EventKitStore: AgendaStore {
             notes: r.notes,
             priority: priority(r.priority),
             completed: r.isCompleted,
-            recurring: r.hasRecurrenceRules
+            recurring: r.hasRecurrenceRules,
+            recurrence: r.hasRecurrenceRules ? r.recurrenceRules?.first.flatMap(recurrence) : nil
         )
+    }
+
+    // MARK: Repeat rules
+
+    /// The EventKit rule for a repeat: every `interval` days, weeks, months or years from the
+    /// due date, ending with the last moment `until` when there is one.
+    static func ekRule(_ rule: Recurrence) -> EKRecurrenceRule {
+        let frequency: EKRecurrenceFrequency =
+            switch rule.frequency {
+            case .daily: .daily
+            case .weekly: .weekly
+            case .monthly: .monthly
+            case .yearly: .yearly
+            }
+        return EKRecurrenceRule(
+            recurrenceWith: frequency, interval: max(1, rule.interval),
+            end: rule.until.map { EKRecurrenceEnd(end: $0) })
+    }
+
+    /// The other way, for what the tools show. A rule with more in it (days of the week, a set
+    /// position) shows as its frequency and interval only.
+    static func recurrence(_ rule: EKRecurrenceRule) -> Recurrence? {
+        let frequency: Frequency
+        switch rule.frequency {
+        case .daily: frequency = .daily
+        case .weekly: frequency = .weekly
+        case .monthly: frequency = .monthly
+        case .yearly: frequency = .yearly
+        @unknown default: return nil
+        }
+        let end = rule.recurrenceEnd
+        let count = end.flatMap { $0.occurrenceCount > 0 ? $0.occurrenceCount : nil }
+        return Recurrence(frequency: frequency, interval: rule.interval, until: end?.endDate, count: count)
     }
 
     /// EventKit: 0 none, 1-4 high, 5 medium, 6-9 low.

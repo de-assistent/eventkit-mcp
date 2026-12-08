@@ -15,6 +15,28 @@ public enum Priority: String, Sendable, CaseIterable {
     case none, low, medium, high
 }
 
+/// How often a repeating reminder comes back.
+public enum Frequency: String, Sendable, CaseIterable {
+    case daily, weekly, monthly, yearly
+}
+
+/// A simple repeat rule: every `interval` days, weeks, months or years, until `until` if given.
+public struct Recurrence: Sendable, Equatable {
+    public var frequency: Frequency
+    public var interval: Int
+    /// The last moment an occurrence may fall on (the end of the last day), or `nil` for no end.
+    public var until: Date?
+    /// The rule ends after this many occurrences. Only read: the tools end a rule by date.
+    public var count: Int?
+
+    public init(frequency: Frequency, interval: Int = 1, until: Date? = nil, count: Int? = nil) {
+        self.frequency = frequency
+        self.interval = interval
+        self.until = until
+        self.count = count
+    }
+}
+
 public struct Reminder: Sendable, Equatable {
     public var id: String
     public var title: String
@@ -27,10 +49,13 @@ public struct Reminder: Sendable, Equatable {
     /// A repeating reminder is one item in EventKit: its due date and its deletion apply to the
     /// whole series.
     public var recurring: Bool
+    /// The repeat rule, when EventKit has one this can describe (`recurring` is true then).
+    public var recurrence: Recurrence?
 
     public init(
         id: String, title: String, listID: String, due: DueDate? = nil, notes: String? = nil,
-        priority: Priority = .none, completed: Bool = false, recurring: Bool = false
+        priority: Priority = .none, completed: Bool = false, recurring: Bool = false,
+        recurrence: Recurrence? = nil
     ) {
         self.id = id
         self.title = title
@@ -39,7 +64,8 @@ public struct Reminder: Sendable, Equatable {
         self.notes = notes
         self.priority = priority
         self.completed = completed
-        self.recurring = recurring
+        self.recurring = recurring || recurrence != nil
+        self.recurrence = recurrence
     }
 }
 
@@ -50,13 +76,19 @@ public struct NewReminder: Sendable, Equatable {
     public var due: DueDate?
     public var notes: String?
     public var priority: Priority
+    /// Makes it repeat. EventKit needs a due date for that.
+    public var recurrence: Recurrence?
 
-    public init(title: String, listID: String, due: DueDate?, notes: String?, priority: Priority) {
+    public init(
+        title: String, listID: String, due: DueDate?, notes: String?, priority: Priority,
+        recurrence: Recurrence? = nil
+    ) {
         self.title = title
         self.listID = listID
         self.due = due
         self.notes = notes
         self.priority = priority
+        self.recurrence = recurrence
     }
 }
 
@@ -70,6 +102,10 @@ public struct ReminderChange: Sendable, Equatable {
     public var notes: String?
     public var priority: Priority?
     public var completed: Bool?
+    /// Replace the repeat rule with this one.
+    public var recurrence: Recurrence?
+    /// Stop it repeating.
+    public var clearRecurrence = false
 
     public init() {}
 }
