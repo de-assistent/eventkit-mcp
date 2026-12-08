@@ -25,6 +25,9 @@ import Testing
         #expect(location?["trigger"] as? String == "arrive")
         #expect(location?["radius"] as? Int == 100)
         #expect(location?["latitude"] as? Double == 52.5555)
+        // Which place Maps chose, said plainly.
+        let found = r.json["location_found"] as? String
+        #expect(found?.hasPrefix("Albert Heijn, Oudestraat 1, Kampen (Apple Maps' first match for \"Albert Heijn Kampen\"") == true)
         let saved = await store.reminderItems.first?.location
         #expect(saved?.proximity == .arrive)
         #expect(saved?.longitude == 5.9111)
@@ -38,6 +41,7 @@ import Testing
              "location_trigger": "Leave", "location_radius": 200])
         #expect(r.error == nil)
         #expect(await store.placeCalls.isEmpty)
+        #expect(r.json["location_found"] == nil)
         let saved = await store.reminderItems.first?.location
         #expect(saved == LocationAlarm(place: Place(name: "Thuis", latitude: 52.55, longitude: 5.92), latitude: 52.55, longitude: 5.92, proximity: .leave, radius: 200))
         // Without a name, the coordinates are the name.
@@ -58,6 +62,8 @@ import Testing
             (["location_trigger": "leave"], "need `location`"),
             (["location_radius": 100], "need `location`"),
             (["location": .string(String(repeating: "a", count: 201))], "too long"),
+            (["location": "   "], "`location` is empty"),
+            (["location": ""], "`location` is empty"),
         ]
         for (extra, message) in cases {
             var args: [String: Value] = ["title": "x"]
@@ -89,6 +95,12 @@ import Testing
         r = await call(tools, "reminders_update", ["id": "a", "location": "Werk", "location_latitude": 52.1, "location_longitude": 5.1])
         #expect(await store.reminderItems.first?.location?.proximity == .leave)
         #expect(await store.reminderItems.first?.location?.radius == 300)
+
+        // Only coordinates: the place keeps its name.
+        r = await call(tools, "reminders_update", ["id": "a", "location_latitude": 52.2, "location_longitude": 5.2])
+        #expect(r.error == nil)
+        #expect(await store.reminderItems.first?.location?.place.name == "Werk")
+        #expect(await store.reminderItems.first?.location?.latitude == 52.2)
 
         r = await call(tools, "reminders_update", ["id": "a", "location": "", "location_radius": 100])
         #expect(r.error?.contains("leave out the other") == true)

@@ -277,7 +277,9 @@ public actor EventKitStore: AgendaStore {
     /// The EventKit alarm for a location alarm: a structured location with coordinates and a
     /// radius, and the proximity that sets it off.
     static func ekAlarm(_ location: LocationAlarm) -> EKAlarm {
-        let place = EKStructuredLocation(title: location.place.name)
+        // The address in the title too: Reminders shows only the title, and EventKit keeps no address.
+        let address = location.place.address.flatMap { $0.isEmpty || $0 == location.place.name || location.place.name.contains($0) ? nil : $0 }
+        let place = EKStructuredLocation(title: address.map { "\(location.place.name), \($0)" } ?? location.place.name)
         place.geoLocation = CLLocation(latitude: location.latitude, longitude: location.longitude)
         place.radius = location.radius
         let alarm = EKAlarm()

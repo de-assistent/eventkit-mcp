@@ -317,7 +317,12 @@ On `reminders_update`, `location_trigger` or `location_radius` alone change the 
 reminder has. `reminders_list` and the results show `location` with `name`, `address` (when
 Maps gave one), `latitude`, `longitude`, `trigger` and `radius`. A reminder has at most one
 location; its alerts at a time stay as they are. The place name is sent to Apple Maps, as for
-travel time; the lookup has 8 seconds.
+travel time; the lookup has 8 seconds and takes Maps' first match, without knowing where the
+person is. The result's `location_found` then says which place that was ("Albert Heijn,
+Oudestraat 1, Kampen (Apple Maps' first match for …)"), so the assistant can tell the person and
+ask again with the street and town when it is another branch. The name Reminders shows is the
+place's name with its address. An empty `location` on `reminders_add` is refused; coordinates
+alone on `reminders_update` move the place and keep its name.
 
 The Mac only stores the alarm (an `EKAlarm` with an `EKStructuredLocation` and a proximity); it
 needs no location access itself. The reminder syncs through iCloud and goes off on the device
