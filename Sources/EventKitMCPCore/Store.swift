@@ -37,6 +37,34 @@ public struct Recurrence: Sendable, Equatable {
     }
 }
 
+/// When a location reminder goes off: on arriving at the place, or on leaving it.
+public enum Proximity: String, Sendable, CaseIterable {
+    case arrive, leave
+}
+
+/// A location alarm on a reminder, as "When I Arrive" / "When I Leave" in the Reminders app: a
+/// place with coordinates and a radius around it in meters.
+public struct LocationAlarm: Sendable, Equatable {
+    public var place: Place
+    public var latitude: Double
+    public var longitude: Double
+    public var proximity: Proximity
+    public var radius: Double
+
+    /// Radius when none is given, in meters (about what the Reminders app uses).
+    public static let defaultRadius: Double = 100
+    /// Smallest and largest radius the tools accept, in meters.
+    public static let radiusRange: ClosedRange<Double> = 50...10_000
+
+    public init(place: Place, latitude: Double, longitude: Double, proximity: Proximity, radius: Double = LocationAlarm.defaultRadius) {
+        self.place = place
+        self.latitude = latitude
+        self.longitude = longitude
+        self.proximity = proximity
+        self.radius = radius
+    }
+}
+
 public struct Reminder: Sendable, Equatable {
     public var id: String
     public var title: String
@@ -51,11 +79,13 @@ public struct Reminder: Sendable, Equatable {
     public var recurring: Bool
     /// The repeat rule, when EventKit has one this can describe (`recurring` is true then).
     public var recurrence: Recurrence?
+    /// Its location alarm, when it has one.
+    public var location: LocationAlarm?
 
     public init(
         id: String, title: String, listID: String, due: DueDate? = nil, notes: String? = nil,
         priority: Priority = .none, completed: Bool = false, recurring: Bool = false,
-        recurrence: Recurrence? = nil
+        recurrence: Recurrence? = nil, location: LocationAlarm? = nil
     ) {
         self.id = id
         self.title = title
@@ -66,6 +96,7 @@ public struct Reminder: Sendable, Equatable {
         self.completed = completed
         self.recurring = recurring || recurrence != nil
         self.recurrence = recurrence
+        self.location = location
     }
 }
 
@@ -78,10 +109,12 @@ public struct NewReminder: Sendable, Equatable {
     public var priority: Priority
     /// Makes it repeat. EventKit needs a due date for that.
     public var recurrence: Recurrence?
+    /// Reminds on arriving at or leaving a place.
+    public var location: LocationAlarm?
 
     public init(
         title: String, listID: String, due: DueDate?, notes: String?, priority: Priority,
-        recurrence: Recurrence? = nil
+        recurrence: Recurrence? = nil, location: LocationAlarm? = nil
     ) {
         self.title = title
         self.listID = listID
@@ -89,6 +122,7 @@ public struct NewReminder: Sendable, Equatable {
         self.notes = notes
         self.priority = priority
         self.recurrence = recurrence
+        self.location = location
     }
 }
 
@@ -106,6 +140,10 @@ public struct ReminderChange: Sendable, Equatable {
     public var recurrence: Recurrence?
     /// Stop it repeating.
     public var clearRecurrence = false
+    /// Replace its location alarm with this one.
+    public var location: LocationAlarm?
+    /// Remove its location alarm.
+    public var clearLocation = false
 
     public init() {}
 }
@@ -379,6 +417,10 @@ public protocol AgendaStore: Sendable {
     /// arriving at `arrival`. Throws `StoreError.failed` with a message for the person when a
     /// place is not found or there is no route.
     func route(from: String, to: String, mode: TravelMode, arrival: Date) async throws -> Route
+
+    /// The place an address or place name stands for, with its coordinates (Apple Maps). Throws
+    /// `StoreError.failed` with a message for the person when it is not found.
+    func findPlace(_ query: String) async throws -> Place
 }
 
 /// A store that keeps track of the calls running on it, so `/health` can tell when one hangs:
@@ -457,4 +499,6 @@ final class WatchedStore: AgendaStore, @unchecked Sendable {
     func route(from: String, to: String, mode: TravelMode, arrival: Date) async throws -> Route {
         try await watch { try await inner.route(from: from, to: to, mode: mode, arrival: arrival) }
     }
+
+    func findPlace(_ query: String) async throws -> Place { try await watch { try await inner.findPlace(query) } }
 }

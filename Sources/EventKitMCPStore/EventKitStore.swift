@@ -1,4 +1,5 @@
 import EventKitMCPCore
+import CoreLocation
 @preconcurrency import EventKit
 import Foundation
 
@@ -135,6 +136,7 @@ public actor EventKitStore: AgendaStore {
         reminder.priority = Self.ekPriority(new.priority)
         setDue(reminder, new.due, in: zone)
         if let rule = new.recurrence { reminder.recurrenceRules = [Self.ekRule(rule)] }
+        if let location = new.location { Self.setLocation(reminder, location) }
         try StoreCall.checkNotCancelled()
         try store.save(reminder, commit: true)
         return Self.convert(reminder, timeZone: zone)
@@ -159,6 +161,11 @@ public actor EventKitStore: AgendaStore {
             reminder.recurrenceRules = nil
         } else if let rule = change.recurrence {
             reminder.recurrenceRules = [Self.ekRule(rule)]
+        }
+        if change.clearLocation {
+            Self.setLocation(reminder, nil)
+        } else if let location = change.location {
+            Self.setLocation(reminder, location)
         }
         try StoreCall.checkNotCancelled()
         try store.save(reminder, commit: true)
@@ -252,8 +259,41 @@ public actor EventKitStore: AgendaStore {
             priority: priority(r.priority),
             completed: r.isCompleted,
             recurring: r.hasRecurrenceRules,
-            recurrence: r.hasRecurrenceRules ? r.recurrenceRules?.first.flatMap(recurrence) : nil
+            recurrence: r.hasRecurrenceRules ? r.recurrenceRules?.first.flatMap(recurrence) : nil,
+            location: (r.alarms ?? []).lazy.compactMap(locationAlarm).first
         )
+    }
+
+    // MARK: Location alarms
+
+    /// Replaces a reminder's location alarms with `location` (or none). Alerts at a time stay.
+    static func setLocation(_ reminder: EKReminder, _ location: LocationAlarm?) {
+        for alarm in reminder.alarms ?? [] where alarm.structuredLocation != nil || alarm.proximity != .none {
+            reminder.removeAlarm(alarm)
+        }
+        if let location { reminder.addAlarm(ekAlarm(location)) }
+    }
+
+    /// The EventKit alarm for a location alarm: a structured location with coordinates and a
+    /// radius, and the proximity that sets it off.
+    static func ekAlarm(_ location: LocationAlarm) -> EKAlarm {
+        let place = EKStructuredLocation(title: location.place.name)
+        place.geoLocation = CLLocation(latitude: location.latitude, longitude: location.longitude)
+        place.radius = location.radius
+        let alarm = EKAlarm()
+        alarm.structuredLocation = place
+        alarm.proximity = location.proximity == .arrive ? .enter : .leave
+        return alarm
+    }
+
+    /// The location alarm an EventKit alarm is, or `nil` for one at a time (or without a place).
+    static func locationAlarm(_ alarm: EKAlarm) -> LocationAlarm? {
+        guard alarm.proximity != .none, let place = alarm.structuredLocation, let geo = place.geoLocation else { return nil }
+        return LocationAlarm(
+            place: Place(name: place.title ?? ""), latitude: geo.coordinate.latitude, longitude: geo.coordinate.longitude,
+            proximity: alarm.proximity == .enter ? .arrive : .leave,
+            // EventKit's 0 means "the default radius".
+            radius: place.radius > 0 ? place.radius : LocationAlarm.defaultRadius)
     }
 
     // MARK: Repeat rules
@@ -416,6 +456,11 @@ public actor EventKitStore: AgendaStore {
     /// Apple Maps needs nothing of the event store, so this does not wait for its turn on it.
     public nonisolated func route(from: String, to: String, mode: TravelMode, arrival: Date) async throws -> Route {
         try await Routes.route(from: from, to: to, mode: mode, arrival: arrival)
+    }
+
+    /// Apple Maps, as for a route: no turn on the event store needed.
+    public nonisolated func findPlace(_ query: String) async throws -> Place {
+        try await Routes.findPlace(query)
     }
 
     private func eventCalendar(_ id: String) throws -> EKCalendar {

@@ -258,7 +258,7 @@ Apple ID in their shared list; the Reminders app may show that.
 | Tool | Reads/changes |
 |---|---|
 | `reminders_lists`, `reminders_list` | read |
-| `reminders_add` | add |
+| `reminders_add` (also on a place: see Location reminders) | add |
 | `reminders_update` (also: done) | change (destructive: replaces what was there) |
 | `reminders_delete` | delete |
 | `calendar_list`, `calendar_events` | read |
@@ -300,6 +300,30 @@ occurrence of a series. A change to an event normally applies to that one occurr
 Apple Calendar: earlier occurrences keep the old rule and what they had. The occurrence may get
 a new id: use the one in the result. An empty `repeat` makes it the last occurrence of its series. `repeat_until` must not
 be before the start.
+
+### Location reminders
+
+`reminders_add` and `reminders_update` can make a reminder go off on arriving at or leaving a
+place, as "When I Arrive" and "When I Leave" in the Reminders app:
+
+| Input | Meaning |
+|---|---|
+| `location` | An address or place name ("Albert Heijn Kampen"), looked up with Apple Maps; with coordinates only the name Reminders shows. On `reminders_update` an empty string removes the location reminder, and a new place replaces the old one (keeping its trigger and radius unless given). |
+| `location_latitude`, `location_longitude` | The place's coordinates, together; then Apple Maps is not asked. |
+| `location_trigger` | `arrive` (the default) or `leave`. |
+| `location_radius` | How close counts as there, in meters, 50 to 10,000. Default 100. |
+
+On `reminders_update`, `location_trigger` or `location_radius` alone change the location the
+reminder has. `reminders_list` and the results show `location` with `name`, `address` (when
+Maps gave one), `latitude`, `longitude`, `trigger` and `radius`. A reminder has at most one
+location; its alerts at a time stay as they are. The place name is sent to Apple Maps, as for
+travel time; the lookup has 8 seconds.
+
+The Mac only stores the alarm (an `EKAlarm` with an `EKStructuredLocation` and a proximity); it
+needs no location access itself. The reminder syncs through iCloud and goes off on the device
+the person carries, which needs location access for Reminders (on iPhone: Settings > Privacy >
+Location Services > Reminders, "While Using" at least, with Precise Location for a small
+radius). Lists outside iCloud (Exchange, a local list) may not keep the location.
 
 ### Travel time
 

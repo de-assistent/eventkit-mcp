@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- Location reminders: `reminders_add` and `reminders_update` take `location` (an address or place
+  name, looked up with Apple Maps), or `location_latitude` and `location_longitude`, with
+  `location_trigger` (arrive, leave) and `location_radius` (50 to 10,000 meters, default 100). An
+  empty `location` on update removes it. Reminders show it as `location`.
+
 ## 1.2.0
 
 - Repeating reminders: `reminders_add` and `reminders_update` take `repeat` (daily, weekly,

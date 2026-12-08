@@ -123,6 +123,8 @@ actor SlowStore: AgendaStore {
     func route(from: String, to: String, mode: TravelMode, arrival: Date) async throws -> Route {
         try await inner.route(from: from, to: to, mode: mode, arrival: arrival)
     }
+
+    func findPlace(_ query: String) async throws -> Place { try await inner.findPlace(query) }
 }
 
 @Suite struct DeadlineTests {

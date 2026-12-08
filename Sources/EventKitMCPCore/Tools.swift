@@ -47,17 +47,18 @@ public struct Tools: Sendable {
             ], required: [], kind: .read),
         tool(
             "reminders_add",
-            "Add a reminder to Apple Reminders. It syncs to this person's other devices through iCloud. \(repeatHelp)",
+            "Add a reminder to Apple Reminders. It syncs to this person's other devices through iCloud. \(repeatHelp) \(locationHelp)",
             [
                 "title": prop("string", "What to be reminded of."),
                 "list": prop("string", "Reminder list. Default: this person's first list."),
                 "due": prop("string", "Due date: 2026-12-05 for a day, 2026-12-05T09:00 for a day and time (local time). A time also sets an alert."),
                 "notes": prop("string", "Extra notes."),
                 "priority": enumProp(Priority.allCases.map(\.rawValue), "Priority. Default none."),
-            ].merging(repeatProps(update: false)) { a, _ in a }, required: ["title"], kind: .write),
+            ].merging(repeatProps(update: false)) { a, _ in a }.merging(locationProps(update: false)) { a, _ in a },
+            required: ["title"], kind: .write),
         tool(
             "reminders_update",
-            "Change a reminder, or mark it done with completed=true. Only the given fields change. A repeating reminder (recurring=true) is one item: a new due date moves the whole series. \(repeatHelp) A new `repeat` replaces the old rule; `interval` and `repeat_until` only go with `repeat`.",
+            "Change a reminder, or mark it done with completed=true. Only the given fields change. A repeating reminder (recurring=true) is one item: a new due date moves the whole series. \(repeatHelp) A new `repeat` replaces the old rule; `interval` and `repeat_until` only go with `repeat`. \(locationHelp) A new `location` replaces the old one; `location_trigger` or `location_radius` alone change the one it has.",
             [
                 "id": prop("string", "The reminder id from reminders_list."),
                 "title": prop("string", "New title."),
@@ -66,7 +67,8 @@ public struct Tools: Sendable {
                 "notes": prop("string", "New notes (replaces the old ones)."),
                 "priority": enumProp(Priority.allCases.map(\.rawValue), "New priority."),
                 "completed": prop("boolean", "true marks it done, false opens it again."),
-            ].merging(repeatProps(update: true)) { a, _ in a }, required: ["id"], kind: .update),
+            ].merging(repeatProps(update: true)) { a, _ in a }.merging(locationProps(update: true)) { a, _ in a },
+            required: ["id"], kind: .update),
         tool(
             "reminders_delete",
             "Delete a reminder for good. To finish one, use reminders_update with completed=true instead. Deleting a repeating reminder (recurring=true) removes the whole series.",
@@ -128,6 +130,23 @@ public struct Tools: Sendable {
                 : enumProp(Frequency.allCases.map(\.rawValue), event ? "Repeat, counted from the start." : "Repeat, counted from the due date. Needs `due`."),
             "interval": prop("integer", "With `repeat`: every this many days, weeks, months or years. Default 1."),
             "repeat_until": prop("string", "With `repeat`: the last day it may come back (2027-02-12, inclusive). Default: no end."),
+        ]
+    }
+
+    private static let locationHelp =
+        "To remind on arriving at or leaving a place (as \"When I Arrive\" in the Reminders app), give `location`: an address or place name, which Apple Maps looks up, or with `location_latitude` and `location_longitude` only the name it shows. `location_trigger` is arrive (default) or leave, `location_radius` the distance in meters (default \(Int(LocationAlarm.defaultRadius))). It goes off on the person's iPhone, which needs location access for Reminders. The result shows `location` with the place, its coordinates, trigger and radius."
+
+    private static func locationProps(update: Bool) -> [String: Value] {
+        [
+            "location": prop(
+                "string",
+                "Place to remind at: an address or place name (\"Albert Heijn Kampen\"), or only the name with coordinates." + (update ? " An empty string removes the location reminder." : "")),
+            "location_latitude": prop("number", "Latitude of the place (with `location_longitude`); then Apple Maps is not asked."),
+            "location_longitude": prop("number", "Longitude of the place (with `location_latitude`)."),
+            "location_trigger": enumProp(Proximity.allCases.map(\.rawValue), "Remind on arriving (arrive, default) or on leaving (leave)."),
+            "location_radius": prop(
+                "integer",
+                "How close counts as there, in meters, \(Int(LocationAlarm.radiusRange.lowerBound)) to \(Int(LocationAlarm.radiusRange.upperBound)). Default \(Int(LocationAlarm.defaultRadius))."),
         ]
     }
 
@@ -330,9 +349,12 @@ public struct Tools: Sendable {
             try checkRepeat(rule, due: due)
             recurrence = rule
         }
+        var location: LocationAlarm?
+        if case .set(let alarm) = try await locationRequest(args, current: nil) { location = alarm }
         let new = NewReminder(
             title: title, listID: list.info.id, due: due,
-            notes: try args.string("notes"), priority: try args.priority("priority") ?? .none, recurrence: recurrence)
+            notes: try args.string("notes"), priority: try args.priority("priority") ?? .none, recurrence: recurrence,
+            location: location)
         return .object(["added": reminderValue(try await naming(granted, list: true) { try await store.addReminder(new, timeZone: dates.timeZone) }, granted)])
     }
 
@@ -368,6 +390,11 @@ public struct Tools: Sendable {
                 throw ToolError(
                     "A repeating reminder needs a due date. To remove the due date, also stop the repeat with `repeat` set to an empty string")
             }
+        }
+        switch try await locationRequest(args, current: current.location) {
+        case .set(let alarm): change.location = alarm
+        case .clear: change.clearLocation = true
+        case nil: break
         }
         if change == ReminderChange() { throw ToolError("Nothing to change: give at least one field besides id") }
         let updated = try await naming(granted, list: true) { try await store.updateReminder(id: id, change, timeZone: dates.timeZone) }
@@ -411,6 +438,72 @@ public struct Tools: Sendable {
             list
                 ? "\"\(name)\" is not one of this person's reminder lists: \(names)"
                 : "\"\(name)\" is not one of this person's calendars: \(names)")
+    }
+
+    /// What the `location…` inputs ask for; `nil` when none of them is given.
+    enum LocationRequest: Equatable { case set(LocationAlarm), clear }
+
+    /// Reads the `location…` inputs. A place name without coordinates is looked up with Apple Maps;
+    /// `location_trigger` or `location_radius` alone change `current` (on update).
+    func locationRequest(_ args: Args, current: LocationAlarm?) async throws -> LocationRequest? {
+        let name = try args.string("location")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let latitude = try args.double("location_latitude")
+        let longitude = try args.double("location_longitude")
+        let triggerText = try args.string("location_trigger")?.trimmingCharacters(in: .whitespaces).lowercased()
+        let radiusValue = try args.double("location_radius")
+        if name == nil && latitude == nil && longitude == nil && triggerText == nil && radiusValue == nil { return nil }
+
+        var trigger: Proximity?
+        if let triggerText {
+            guard let p = Proximity(rawValue: triggerText) else {
+                throw ToolError("`location_trigger` must be one of: \(Proximity.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            trigger = p
+        }
+        if let radiusValue, !LocationAlarm.radiusRange.contains(radiusValue) {
+            throw ToolError(
+                "`location_radius` must be from \(Int(LocationAlarm.radiusRange.lowerBound)) to \(Int(LocationAlarm.radiusRange.upperBound)) meters")
+        }
+        if (latitude == nil) != (longitude == nil) {
+            throw ToolError("`location_latitude` and `location_longitude` go together")
+        }
+        if name?.isEmpty == true {
+            guard latitude == nil, trigger == nil, radiusValue == nil else {
+                throw ToolError("`location` is empty, which removes the location reminder; leave out the other `location…` inputs")
+            }
+            return .clear
+        }
+        guard name != nil || latitude != nil else {
+            // Only the trigger or the radius: a change of the location the reminder has.
+            guard var alarm = current else {
+                throw ToolError("`location_trigger` and `location_radius` need `location` (an address or place name)")
+            }
+            if let trigger { alarm.proximity = trigger }
+            if let radiusValue { alarm.radius = radiusValue }
+            return .set(alarm)
+        }
+        let place: Place
+        let lat: Double, lon: Double
+        if let latitude, let longitude {
+            guard (-90...90).contains(latitude), (-180...180).contains(longitude), !(latitude == 0 && longitude == 0) else {
+                throw ToolError("`location_latitude` must be from -90 to 90 and `location_longitude` from -180 to 180")
+            }
+            place = Place(name: name ?? String(format: "%.5f, %.5f", latitude, longitude), latitude: latitude, longitude: longitude)
+            (lat, lon) = (latitude, longitude)
+        } else {
+            let query = name ?? ""
+            guard query.count <= 200 else { throw ToolError("`location` is too long (at most 200 characters)") }
+            let found = try await store.findPlace(query)
+            guard let foundLat = found.latitude, let foundLon = found.longitude else {
+                throw ToolError("Apple Maps found \"\(query)\" but without coordinates; give `location_latitude` and `location_longitude`")
+            }
+            place = found
+            (lat, lon) = (foundLat, foundLon)
+        }
+        return .set(
+            LocationAlarm(
+                place: place, latitude: lat, longitude: lon, proximity: trigger ?? current?.proximity ?? .arrive,
+                radius: radiusValue ?? current?.radius ?? LocationAlarm.defaultRadius))
     }
 
     /// What `repeat`, `interval` and `repeat_until` ask for; `nil` when none of them is given.
@@ -485,6 +578,18 @@ public struct Tools: Sendable {
         if r.priority != .none { o["priority"] = .string(r.priority.rawValue) }
         if r.recurring { o["recurring"] = .bool(true) }
         if let rule = r.recurrence { o.merge(repeatValue(rule)) { _, b in b } }
+        if let location = r.location { o["location"] = locationValue(location) }
+        return .object(o)
+    }
+
+    /// A location alarm as a result shows it.
+    func locationValue(_ a: LocationAlarm) -> Value {
+        var o: [String: Value] = [
+            "name": .string(a.place.name),
+            "latitude": .double((a.latitude * 1e6).rounded() / 1e6), "longitude": .double((a.longitude * 1e6).rounded() / 1e6),
+            "trigger": .string(a.proximity.rawValue), "radius": .int(Int(a.radius.rounded())),
+        ]
+        if let address = a.place.address, address != a.place.name { o["address"] = .string(address) }
         return .object(o)
     }
 
@@ -805,6 +910,15 @@ struct Args {
         if let d = v.doubleValue, d.rounded() == d, abs(d) < 1e9 { return Int(d) }
         if let s = v.stringValue, let i = Int(s.trimmingCharacters(in: .whitespaces)) { return i }
         throw ToolError("`\(key)` must be a whole number")
+    }
+
+    /// A number, also when the client sends it as a string.
+    func double(_ key: String) throws -> Double? {
+        guard let v = values[key], v != .null else { return nil }
+        if let d = v.doubleValue, d.isFinite { return d }
+        if let i = v.intValue { return Double(i) }
+        if let s = v.stringValue, let d = Double(s.trimmingCharacters(in: .whitespaces)), d.isFinite { return d }
+        throw ToolError("`\(key)` must be a number")
     }
 
     func priority(_ key: String) throws -> Priority? {
