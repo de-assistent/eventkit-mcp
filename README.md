@@ -276,6 +276,34 @@ another one, and in a zone where a day can start at 01:00 (where daylight saving
 midnight). A repeating event has an id per occurrence, and changes apply to that occurrence
 only. The id stays good when the occurrence is moved, also far from its place in the series.
 
+### Travel time
+
+`calendar_add_event` and `calendar_update_event` can set the travel time Apple Calendar shows
+before an event: a block before the start, from a start location, by car, transit, walking or
+bicycle. It syncs through iCloud and Exchange like the rest of the event; birthdays and
+subscribed calendars do not keep it.
+
+| Input | Meaning |
+|---|---|
+| `travel` | `"auto"`, a number of minutes (`"25"`), or `"none"` to remove it. Without it nothing changes: a new event has no travel time, and a changed one keeps what it had, also when it moves. |
+| `travel_from` | Where the travel starts (an address or place). With minutes it is only the name Calendar shows. |
+| `travel_home` | With `"auto"`: where to start when there is no earlier appointment close enough. |
+| `travel_mode` | `car` (the default), `transit`, `walking` or `bicycle` (bicycle needs macOS 26). |
+
+`"auto"` asks Apple Maps how long the trip takes, arriving at the start, and rounds up to whole
+5 minutes. It starts from `travel_from` when given; else from the location of the latest earlier
+appointment in this person's calendars that started the same day and ended at most 3 hours
+before (all-day, cancelled and declined ones do not count); else from `travel_home`. Apple Maps
+needs no location access: it finds places by their address. The result's `travel` says what
+was set and from where, or why nothing was. The event is saved either way: no place to start
+from, an address Maps does not know, no route within 8 seconds, or a calendar that does not
+keep travel time only leaves the travel time out. `calendar_events` returns `travel_minutes`,
+`travel_from` and `travel_mode`.
+
+EventKit has no public API for travel time, so this uses the private properties Apple Calendar
+itself uses, after checking that the event has them. A macOS without them saves events without
+travel time and says so. The addresses are sent to Apple Maps, as Calendar does.
+
 `calendar_events` covers at most 92 days at once and `reminders_list` returns at most 200
 reminders. Their JSON stays under 30,000 characters: long notes are shortened first, then items
 at the end are left out, and the result says so and where to continue.
