@@ -34,6 +34,13 @@ enum Routes {
         }
     }
 
+    /// The place an address or name stands for, with its coordinates: for a location reminder.
+    static func findPlace(_ query: String) async throws -> Place {
+        try await withTimeout(timeout) {
+            Self.place(try await place(query, near: nil), asked: query)
+        }
+    }
+
     private static func transport(_ mode: TravelMode) throws -> MKDirectionsTransportType {
         switch mode {
         case .car: return .automobile

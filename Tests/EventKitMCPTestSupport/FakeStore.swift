@@ -20,6 +20,10 @@ public actor FakeStore: AgendaStore {
     public var routes: [String: Route] = [:]
     /// The routes asked for, as "from|to|mode|arrival (Unix seconds)".
     public var routeCalls: [String] = []
+    /// Places Apple Maps knows, by the query; any other query throws.
+    public var places: [String: Place] = [:]
+    /// The places asked for, in order.
+    public var placeCalls: [String] = []
     /// Ids of events changed with "this and future events", as the real store saves a repeat change.
     public var futureChanges: [String] = []
     private var next = 1
@@ -64,6 +68,17 @@ public actor FakeStore: AgendaStore {
         return route
     }
 
+    /// A place Apple Maps finds for `query`.
+    public func knowPlace(_ query: String, name: String, address: String? = nil, latitude: Double, longitude: Double) {
+        places[query] = Place(name: name, address: address, latitude: latitude, longitude: longitude)
+    }
+
+    public func findPlace(_ query: String) async throws -> Place {
+        placeCalls.append(query)
+        guard let place = places[query] else { throw StoreError.failed("Apple Maps does not know \"\(query)\"") }
+        return place
+    }
+
     public func reminderLists() async throws -> [CalendarInfo] {
         if delay > .zero { try await Task.sleep(for: delay) }
         return lists
@@ -87,7 +102,7 @@ public actor FakeStore: AgendaStore {
         try StoreCall.checkNotCancelled()
         let r = Reminder(
             id: newID("r"), title: new.title, listID: new.listID, due: new.due, notes: new.notes, priority: new.priority,
-            recurrence: new.recurrence)
+            recurrence: new.recurrence, location: new.location)
         reminderItems.append(r)
         return r
     }
@@ -109,6 +124,7 @@ public actor FakeStore: AgendaStore {
             r.recurrence = v
             r.recurring = true
         }
+        if change.clearLocation { r.location = nil } else if let v = change.location { r.location = v }
         // EventKit refuses to save a repeating reminder without a due date.
         if r.recurring && r.due == nil { throw StoreError.failed("A repeating reminder needs a due date") }
         try StoreCall.checkNotCancelled()
