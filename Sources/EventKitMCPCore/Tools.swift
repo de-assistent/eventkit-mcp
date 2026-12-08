@@ -77,7 +77,7 @@ public struct Tools: Sendable {
             [:], required: [], kind: .read),
         tool(
             "calendar_events",
-            "List events in Apple Calendar between two dates, each with id, start, end and weekday. Default: today and the next 7 days. At most \(maxRangeDays) days at once. An event with cancelled=true is not taking place; one with declined=true is an invitation this person said no to. `count` is the number of events in the range; `missing` names configured calendars this Mac does not have, `ambiguous` configured names more than one calendar has (both are left out). `notes_shortened` means long notes were cut to their start. `truncated` means not all events fit: ask again with `from` set to `next_from` and the same `to` for the rest.",
+            "List events in Apple Calendar between two dates, each with id, start, end and weekday. Default: today and the next 7 days. At most \(maxRangeDays) days at once. An event with cancelled=true is not taking place; one with declined=true is an invitation this person said no to. `count` is the number of events in the range; `missing` names configured calendars this Mac does not have, `ambiguous` configured names more than one calendar has (both are left out). `notes_shortened` means long notes were cut to their start. `truncated` means not all events fit: ask again with `from` set to `next_from` and the same `to` for the rest. An event with travel time has `travel_minutes` (blocked before its start), and `travel_from` and `travel_mode` when Apple Calendar has them.",
             [
                 "from": prop("string", "Start: 2026-12-05 (from the start of that day) or 2026-12-05T12:00."),
                 "to": prop("string", "End: 2026-12-12 (up to and including that day) or 2026-12-12T18:00."),
@@ -85,7 +85,7 @@ public struct Tools: Sendable {
             ], required: [], kind: .read),
         tool(
             "calendar_add_event",
-            "Add an event to Apple Calendar. A start without a time (2026-12-05) makes an all-day event.",
+            "Add an event to Apple Calendar. A start without a time (2026-12-05) makes an all-day event. \(travelHelp)",
             [
                 "title": prop("string", "Title."),
                 "start": prop("string", "Start: 2026-12-05T10:00 (local time) or 2026-12-05 for all day."),
@@ -93,10 +93,10 @@ public struct Tools: Sendable {
                 "calendar": prop("string", "Calendar. Default: this person's first calendar."),
                 "location": prop("string", "Location or address."),
                 "notes": prop("string", "Notes."),
-            ], required: ["title", "start"], kind: .write),
+            ].merging(travelProps) { a, _ in a }, required: ["title", "start"], kind: .write),
         tool(
             "calendar_update_event",
-            "Change one event (for a repeating event: only this occurrence). Only the given fields change; moving the start keeps the duration unless `end` is given.",
+            "Change one event (for a repeating event: only this occurrence). Only the given fields change; moving the start keeps the duration unless `end` is given. The travel time stays as it is unless `travel` is given (new minutes without `travel_from` keep its start place), or the event becomes all-day. \(travelHelp)",
             [
                 "id": prop("string", "The event id from calendar_events."),
                 "title": prop("string", "New title."),
@@ -105,11 +105,21 @@ public struct Tools: Sendable {
                 "calendar": prop("string", "Move to this calendar."),
                 "location": prop("string", "New location."),
                 "notes": prop("string", "New notes (replaces the old ones)."),
-            ], required: ["id"], kind: .update),
+            ].merging(travelProps) { a, _ in a }, required: ["id"], kind: .update),
         tool(
             "calendar_delete_event",
             "Delete one event (for a repeating event: only this occurrence).",
             ["id": prop("string", "The event id from calendar_events.")], required: ["id"], kind: .delete),
+    ]
+
+    private static let travelHelp =
+        "Travel time (`travel`) blocks time before the event in Apple Calendar, from a start location. `auto` works it out with Apple Maps, arriving at the start: from `travel_from` when given, else from the location of the latest earlier appointment that day that ended at most \(Int(TravelRules.window / 3600)) hours before, else from `travel_home`. The result's `travel` says what was set, or why not; the event is saved either way."
+
+    private static let travelProps: [String: Value] = [
+        "travel": prop("string", "Travel time before the event: \"auto\", a number of minutes (\"25\"), or \"none\" to remove it."),
+        "travel_from": prop("string", "Where the travel starts (address or place). With minutes, only the name Apple Calendar shows."),
+        "travel_home": prop("string", "With \"auto\": where to start when there is no earlier appointment close enough (an address)."),
+        "travel_mode": enumProp(TravelMode.allCases.map(\.rawValue), "How the person travels. Default car."),
     ]
 
     /// `update` replaces what was there (notes, a due date, the time), so it counts as
@@ -464,10 +474,19 @@ public struct Tools: Sendable {
             end = allDay ? dates.startOfDay(1, after: start.date) : start.date.addingTimeInterval(3600)
         }
         guard end > start.date else { throw ToolError("The end must be after the start") }
-        let new = NewEvent(
+        let location = try args.string("location")
+        var new = NewEvent(
             title: title, calendarID: calendar.info.id, start: start.date, end: end, allDay: allDay,
-            location: try args.string("location"), notes: try args.string("notes"))
-        return .object(["added": eventValue(try await naming(granted, list: false) { try await store.addEvent(new, timeZone: dates.timeZone) }, granted)])
+            location: location, notes: try args.string("notes"))
+        var plan: TravelPlan?
+        if let request = try TravelRequest(args) {
+            plan = try await planTravel(request, start: start.date, allDay: allDay, location: location, excluding: nil, granted)
+            new.travel = plan?.travel
+        }
+        let added = try await naming(granted, list: false) { try await store.addEvent(new, timeZone: dates.timeZone) }
+        var result: [String: Value] = ["added": eventValue(added, granted)]
+        if let plan { result["travel"] = plan.report(added) }
+        return .object(result)
     }
 
     private func calendarUpdate(_ args: Args, _ user: UserScope) async throws -> Value {
@@ -506,9 +525,29 @@ public struct Tools: Sendable {
         guard end > start else { throw ToolError("The end must be after the start") }
         change.location = try args.string("location")
         change.notes = try args.string("notes")
-        if change == EventChange() { throw ToolError("Nothing to change: give at least one field besides id") }
-        let updated = try await naming(granted, list: false) { try await store.updateEvent(id: id, change, timeZone: dates.timeZone) }
-        return .object(["updated": eventValue(updated, granted)])
+        var plan: TravelPlan?
+        if let request = try TravelRequest(args) {
+            let planned = try await planTravel(
+                request, start: start, allDay: change.allDay ?? current.allDay,
+                location: change.location ?? current.location, excluding: current.id, current: current.travel, granted)
+            change.travel = planned.travel
+            change.clearTravel = planned.clear
+            plan = planned
+        } else if change.allDay == true && !current.allDay && current.travel != nil {
+            // An all-day event has no travel time: it goes with the times.
+            change.clearTravel = true
+        }
+        if change == EventChange() && plan == nil {
+            throw ToolError("Nothing to change: give at least one field besides id")
+        }
+        // Travel time that could not be worked out, and nothing else: nothing to save.
+        let updated =
+            change == EventChange()
+            ? current
+            : try await naming(granted, list: false) { try await store.updateEvent(id: id, change, timeZone: dates.timeZone) }
+        var result: [String: Value] = ["updated": eventValue(updated, granted)]
+        if let plan { result["travel"] = plan.report(updated) }
+        return .object(result)
     }
 
     private func calendarDelete(_ args: Args, _ user: UserScope) async throws -> Value {
@@ -604,6 +643,11 @@ public struct Tools: Sendable {
         if e.recurring { o["recurring"] = .bool(true) }
         if e.cancelled { o["cancelled"] = .bool(true) }
         if e.declined { o["declined"] = .bool(true) }
+        if let travel = e.travel {
+            o["travel_minutes"] = .int(travel.minutes)
+            if let from = travel.from { o["travel_from"] = .string(from.name) }
+            if let mode = travel.mode { o["travel_mode"] = .string(mode.rawValue) }
+        }
         if calendar?.writable != true { o["read_only"] = .bool(true) }
         return .object(o)
     }

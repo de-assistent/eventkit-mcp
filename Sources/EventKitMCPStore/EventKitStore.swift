@@ -306,6 +306,7 @@ public actor EventKitStore: AgendaStore {
         event.timeZone = new.allDay ? nil : zone
         event.location = new.location
         event.notes = new.notes
+        if let travel = new.travel { TravelTime.set(travel, on: event) }
         try StoreCall.checkNotCancelled()
         try store.save(event, span: .thisEvent, commit: true)
         return Self.convert(event, in: zone, mac: mac)
@@ -330,6 +331,11 @@ public actor EventKitStore: AgendaStore {
         if event.isAllDay != wasAllDay { event.timeZone = event.isAllDay ? nil : zone }
         if let location = change.location { event.location = location }
         if let notes = change.notes { event.notes = notes }
+        if change.clearTravel {
+            TravelTime.set(nil, on: event)
+        } else if let travel = change.travel {
+            TravelTime.set(travel, on: event)
+        }
         try StoreCall.checkNotCancelled()
         try store.save(event, span: .thisEvent, commit: true)
         return Self.convert(event, in: zone, mac: mac)
@@ -340,6 +346,11 @@ public actor EventKitStore: AgendaStore {
         guard let event = try findEvent(id) else { throw StoreError.notFound(id) }
         try StoreCall.checkNotCancelled()
         try store.remove(event, span: .thisEvent, commit: true)
+    }
+
+    /// Apple Maps needs nothing of the event store, so this does not wait for its turn on it.
+    public nonisolated func route(from: String, to: String, mode: TravelMode, arrival: Date) async throws -> Route {
+        try await Routes.route(from: from, to: to, mode: mode, arrival: arrival)
     }
 
     private func eventCalendar(_ id: String) throws -> EKCalendar {
@@ -438,7 +449,8 @@ public actor EventKitStore: AgendaStore {
             notes: e.notes,
             recurring: e.hasRecurrenceRules,
             cancelled: e.status == .canceled,
-            declined: declined
+            declined: declined,
+            travel: TravelTime.read(e)
         )
     }
 

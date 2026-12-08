@@ -120,6 +120,9 @@ actor SlowStore: AgendaStore {
         try await inner.updateEvent(id: id, c, timeZone: timeZone)
     }
     func deleteEvent(id: String) async throws { try await inner.deleteEvent(id: id) }
+    func route(from: String, to: String, mode: TravelMode, arrival: Date) async throws -> Route {
+        try await inner.route(from: from, to: to, mode: mode, arrival: arrival)
+    }
 }
 
 @Suite struct DeadlineTests {

@@ -14,6 +14,12 @@ public actor FakeStore: AgendaStore {
     public var zones: [String] = []
     /// How long `reminderLists()` takes, to keep a request busy.
     public private(set) var delay = Duration.zero
+    /// Calendars that do not keep travel time, as birthdays and subscriptions in Apple Calendar.
+    public var noTravel: Set<String> = []
+    /// Routes Apple Maps knows, by "from|to|mode"; any other route throws.
+    public var routes: [String: Route] = [:]
+    /// The routes asked for, as "from|to|mode|arrival (Unix seconds)".
+    public var routeCalls: [String] = []
     private var next = 1
 
     /// Lists and calendars in iCloud whose identifier is their title. `readOnly` are calendars
@@ -39,6 +45,22 @@ public actor FakeStore: AgendaStore {
     public func seed(_ event: Event) { eventItems.append(event) }
     public func remove(_ id: String) { gone.insert(id) }
     public func hold(for delay: Duration) { self.delay = delay }
+    public func withoutTravel(_ calendar: String) { noTravel.insert(calendar) }
+
+    /// A route of `minutes` and `meters`; the places are named as asked.
+    public func knowRoute(_ from: String, _ to: String, _ mode: TravelMode = .car, minutes: Double, meters: Double = 10_000) {
+        routes["\(from)|\(to)|\(mode.rawValue)"] = Route(
+            from: Place(name: from, address: "\(from) (address)", latitude: 52, longitude: 5),
+            to: Place(name: to), seconds: minutes * 60, meters: meters)
+    }
+
+    public func route(from: String, to: String, mode: TravelMode, arrival: Date) async throws -> Route {
+        routeCalls.append("\(from)|\(to)|\(mode.rawValue)|\(Int(arrival.timeIntervalSince1970))")
+        guard let route = routes["\(from)|\(to)|\(mode.rawValue)"] else {
+            throw StoreError.failed("Apple Maps does not know \"\(from)\"")
+        }
+        return route
+    }
 
     public func reminderLists() async throws -> [CalendarInfo] {
         if delay > .zero { try await Task.sleep(for: delay) }
@@ -104,7 +126,8 @@ public actor FakeStore: AgendaStore {
         try StoreCall.checkNotCancelled()
         let e = Event(
             id: newID("e"), title: new.title, calendarID: new.calendarID, start: new.start, end: new.end,
-            allDay: new.allDay, location: new.location, notes: new.notes)
+            allDay: new.allDay, location: new.location, notes: new.notes,
+            travel: noTravel.contains(new.calendarID) ? nil : new.travel)
         eventItems.append(e)
         return e
     }
@@ -120,6 +143,9 @@ public actor FakeStore: AgendaStore {
         if let v = change.allDay { e.allDay = v }
         if let v = change.location { e.location = v }
         if let v = change.notes { e.notes = v }
+        if !noTravel.contains(e.calendarID) {
+            if change.clearTravel { e.travel = nil } else if let v = change.travel { e.travel = v }
+        }
         try StoreCall.checkNotCancelled()
         eventItems[i] = e
         return e

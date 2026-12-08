@@ -90,11 +90,13 @@ public struct Event: Sendable, Equatable {
     public var cancelled: Bool
     /// An invitation this person declined.
     public var declined: Bool
+    /// The travel time Apple Calendar blocks before it, if any.
+    public var travel: Travel?
 
     public init(
         id: String, title: String, calendarID: String, start: Date, end: Date, allDay: Bool = false,
         location: String? = nil, notes: String? = nil, recurring: Bool = false, cancelled: Bool = false,
-        declined: Bool = false
+        declined: Bool = false, travel: Travel? = nil
     ) {
         self.id = id
         self.title = title
@@ -107,6 +109,7 @@ public struct Event: Sendable, Equatable {
         self.recurring = recurring
         self.cancelled = cancelled
         self.declined = declined
+        self.travel = travel
     }
 }
 
@@ -119,10 +122,12 @@ public struct NewEvent: Sendable, Equatable {
     public var allDay: Bool
     public var location: String?
     public var notes: String?
+    /// Travel time to set. The store leaves it out where Apple Calendar does not allow it.
+    public var travel: Travel?
 
     public init(
         title: String, calendarID: String, start: Date, end: Date, allDay: Bool, location: String?,
-        notes: String?
+        notes: String?, travel: Travel? = nil
     ) {
         self.title = title
         self.calendarID = calendarID
@@ -131,6 +136,7 @@ public struct NewEvent: Sendable, Equatable {
         self.allDay = allDay
         self.location = location
         self.notes = notes
+        self.travel = travel
     }
 }
 
@@ -144,8 +150,61 @@ public struct EventChange: Sendable, Equatable {
     public var allDay: Bool?
     public var location: String?
     public var notes: String?
+    /// New travel time. The store leaves it out where Apple Calendar does not allow it.
+    public var travel: Travel?
+    /// Remove the travel time and its start location.
+    public var clearTravel = false
 
     public init() {}
+}
+
+/// How someone gets to an event, as Apple Calendar names it on the travel start location.
+public enum TravelMode: String, Sendable, CaseIterable {
+    case car, transit, walking, bicycle
+}
+
+/// A place a route was looked up for, or only a name for the start of the travel time.
+public struct Place: Sendable, Equatable {
+    public var name: String
+    public var address: String?
+    public var latitude: Double?
+    public var longitude: Double?
+
+    public init(name: String, address: String? = nil, latitude: Double? = nil, longitude: Double? = nil) {
+        self.name = name
+        self.address = address
+        self.latitude = latitude
+        self.longitude = longitude
+    }
+}
+
+/// The travel time Apple Calendar shows before an event: a block of `minutes`, from `from`, by
+/// `mode`. Apple Calendar keeps the mode on the start location, so a mode without one is lost.
+public struct Travel: Sendable, Equatable {
+    public var minutes: Int
+    public var from: Place?
+    public var mode: TravelMode?
+
+    public init(minutes: Int, from: Place? = nil, mode: TravelMode? = nil) {
+        self.minutes = minutes
+        self.from = from
+        self.mode = mode
+    }
+}
+
+/// What Apple Maps says about getting from one place to another, arriving at a given time.
+public struct Route: Sendable, Equatable {
+    public var from: Place
+    public var to: Place
+    public var seconds: TimeInterval
+    public var meters: Double
+
+    public init(from: Place, to: Place, seconds: TimeInterval, meters: Double) {
+        self.from = from
+        self.to = to
+        self.seconds = seconds
+        self.meters = meters
+    }
 }
 
 /// A calendar or reminder list as the Mac has it.
@@ -262,6 +321,11 @@ public protocol AgendaStore: Sendable {
     func addEvent(_ event: NewEvent, timeZone: TimeZone) async throws -> Event
     func updateEvent(id: String, _ change: EventChange, timeZone: TimeZone) async throws -> Event
     func deleteEvent(id: String) async throws
+
+    /// How long it takes to get from `from` to `to` (addresses or place names) by `mode`,
+    /// arriving at `arrival`. Throws `StoreError.failed` with a message for the person when a
+    /// place is not found or there is no route.
+    func route(from: String, to: String, mode: TravelMode, arrival: Date) async throws -> Route
 }
 
 /// A store that keeps track of the calls running on it, so `/health` can tell when one hangs:
@@ -336,4 +400,8 @@ final class WatchedStore: AgendaStore, @unchecked Sendable {
     }
 
     func deleteEvent(id: String) async throws { try await watch { try await inner.deleteEvent(id: id) } }
+
+    func route(from: String, to: String, mode: TravelMode, arrival: Date) async throws -> Route {
+        try await watch { try await inner.route(from: from, to: to, mode: mode, arrival: arrival) }
+    }
 }
