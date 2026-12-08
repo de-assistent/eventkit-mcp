@@ -285,7 +285,7 @@ subscribed calendars do not keep it.
 
 | Input | Meaning |
 |---|---|
-| `travel` | `"auto"`, a number of minutes (`"25"`), or `"none"` to remove it. Without it nothing changes: a new event has no travel time, and a changed one keeps what it had, also when it moves. |
+| `travel` | `"auto"`, a number of minutes (`"25"`), or `"none"` to remove it. Without it nothing changes: a new event has no travel time, and a changed one keeps what it had, also when it moves (not when it becomes all-day). New minutes on a changed event keep its start place unless `travel_from` is given. |
 | `travel_from` | Where the travel starts (an address or place). With minutes it is only the name Calendar shows. |
 | `travel_home` | With `"auto"`: where to start when there is no earlier appointment close enough. |
 | `travel_mode` | `car` (the default), `transit`, `walking` or `bicycle` (bicycle needs macOS 26). |

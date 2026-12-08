@@ -96,7 +96,7 @@ public struct Tools: Sendable {
             ].merging(travelProps) { a, _ in a }, required: ["title", "start"], kind: .write),
         tool(
             "calendar_update_event",
-            "Change one event (for a repeating event: only this occurrence). Only the given fields change; moving the start keeps the duration unless `end` is given. The travel time stays as it is unless `travel` is given. \(travelHelp)",
+            "Change one event (for a repeating event: only this occurrence). Only the given fields change; moving the start keeps the duration unless `end` is given. The travel time stays as it is unless `travel` is given (new minutes without `travel_from` keep its start place), or the event becomes all-day. \(travelHelp)",
             [
                 "id": prop("string", "The event id from calendar_events."),
                 "title": prop("string", "New title."),
@@ -529,10 +529,13 @@ public struct Tools: Sendable {
         if let request = try TravelRequest(args) {
             let planned = try await planTravel(
                 request, start: start, allDay: change.allDay ?? current.allDay,
-                location: change.location ?? current.location, excluding: current.id, granted)
+                location: change.location ?? current.location, excluding: current.id, current: current.travel, granted)
             change.travel = planned.travel
             change.clearTravel = planned.clear
             plan = planned
+        } else if change.allDay == true && !current.allDay && current.travel != nil {
+            // An all-day event has no travel time: it goes with the times.
+            change.clearTravel = true
         }
         if change == EventChange() && plan == nil {
             throw ToolError("Nothing to change: give at least one field besides id")

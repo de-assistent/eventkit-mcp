@@ -171,6 +171,10 @@ private func addArgs(_ extra: [String: Value]) -> [String: Value] {
             (["travel": "2000"], "`travel` must be"),
             (["travel": -5], "`travel` must be"),
             (["travel": "auto", "travel_mode": "plane"], "`travel_mode` must be"),
+            (["travel": 1e20], "`travel` must be"),
+            (["travel": 1e300], "`travel` must be"),
+            (["travel": 12.5], "`travel` must be"),
+            (["travel": "12.5"], "`travel` must be"),
         ] as [([String: Value], String)] {
             let r = await call(tools, "calendar_add_event", addArgs(args))
             #expect(r.error?.contains(message) == true, "\(args)")
@@ -246,6 +250,71 @@ private func addArgs(_ extra: [String: Value]) -> [String: Value] {
         let (tools, store) = await seeded()
         _ = await call(tools, "calendar_update_event", ["id": "e-sq", "travel": "30", "travel_from": "Kantoor"])
         #expect(await store.eventItems.first?.travel == Travel(minutes: 30, from: Place(name: "Kantoor"), mode: .car))
+    }
+}
+
+@Suite struct TravelReviewTests {
+    func seeded(calendar: String = "Family") async -> (Tools, FakeStore) {
+        let (tools, store) = makeTools()
+        var e = event("e-sq", "Squash", "2026-12-05T19:00", "2026-12-05T20:00", calendar: calendar, location: "KJLTC, Kampen")
+        e.travel = Travel(minutes: 20, from: Place(name: "Kantoor"), mode: .bicycle)
+        await store.seed(e)
+        return (tools, store)
+    }
+
+    @Test func wholeNumbersAsDoublesAreMinutes() async {
+        let (tools, store) = makeTools()
+        let r = await call(tools, "calendar_add_event", addArgs(["travel": 25.0]))
+        #expect(r.error == nil)
+        #expect(await store.eventItems.first?.travel?.minutes == 25)
+    }
+
+    @Test func aCalendarThatKeepsTheOldTravelTimeIsNotReportedAsSet() async {
+        let (tools, store) = await seeded()
+        await store.withoutTravel("Family")
+        let r = await call(tools, "calendar_update_event", ["id": "e-sq", "travel": "30"])
+        let travel = r.json["travel"] as? [String: Any]
+        #expect(travel?["set"] as? Bool == false)
+        #expect(await store.eventItems.first?.travel?.minutes == 20)
+    }
+
+    @Test func newMinutesKeepTheStartPlaceAndMode() async {
+        let (tools, store) = await seeded()
+        let r = await call(tools, "calendar_update_event", ["id": "e-sq", "travel": "25"])
+        #expect((r.json["travel"] as? [String: Any])?["from"] as? String == "Kantoor")
+        #expect(await store.eventItems.first?.travel == Travel(minutes: 25, from: Place(name: "Kantoor"), mode: .bicycle))
+    }
+
+    @Test func becomingAllDayDropsTheTravelTime() async {
+        let (tools, store) = await seeded()
+        let r = await call(tools, "calendar_update_event", ["id": "e-sq", "start": "2026-12-05"])
+        #expect(r.error == nil)
+        #expect(await store.eventItems.first?.travel == nil)
+    }
+
+    @Test func aSkippedAutoWithOtherChangesSaysWhatIsKept() async {
+        let (tools, store) = await seeded()
+        let r = await call(tools, "calendar_update_event", ["id": "e-sq", "title": "Squash!", "travel": "auto"])
+        let travel = r.json["travel"] as? [String: Any]
+        #expect(travel?["set"] as? Bool == false)
+        #expect(travel?["kept_minutes"] as? Int == 20)
+        #expect(await store.eventItems.first?.title == "Squash!")
+    }
+
+    @Test func anAppointmentThatOverlapsTheStartIsNotTheStart() async {
+        let (tools, store) = makeTools()
+        await store.seed(event("a", "Loopt door", "2026-12-05T18:00", "2026-12-05T19:15", location: "Ergens"))
+        await store.knowRoute("Thuis", "KJLTC, Kampen", minutes: 10)
+        let r = await call(tools, "calendar_add_event", addArgs(["travel": "auto", "travel_home": "Thuis"]))
+        #expect((r.json["travel"] as? [String: Any])?["origin"] as? String == "home")
+    }
+
+    @Test func endingExactlyThreeHoursBeforeStillCounts() async {
+        let (tools, store) = makeTools()
+        await store.seed(event("a", "Middag", "2026-12-05T15:00", "2026-12-05T16:00", location: "Oudestraat 1, Kampen"))
+        await store.knowRoute("Oudestraat 1, Kampen", "KJLTC, Kampen", minutes: 6)
+        let r = await call(tools, "calendar_add_event", addArgs(["travel": "auto"]))
+        #expect((r.json["travel"] as? [String: Any])?["previous_event"] as? String == "Middag")
     }
 }
 

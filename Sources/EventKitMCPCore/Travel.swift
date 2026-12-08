@@ -61,8 +61,8 @@ struct TravelRequest: Equatable {
         let minutes: Int
         if let n = value.intValue {
             minutes = n
-        } else if let d = value.doubleValue, d == d.rounded() {
-            minutes = Int(d)
+        } else if let d = value.doubleValue, let n = Int(exactly: d) {
+            minutes = n
         } else if let s = value.stringValue?.trimmingCharacters(in: .whitespaces).lowercased() {
             switch s {
             case "auto": return .auto
@@ -98,13 +98,21 @@ struct TravelPlan: Equatable {
     /// What the result says, given the event as it was saved.
     func report(_ saved: Event) -> Value {
         if clear { return .object(["set": .bool(false), "removed": .bool(saved.travel == nil)]) }
-        guard let travel else { return .object(["set": .bool(false), "reason": .string(reason ?? "not set")]) }
-        guard saved.travel != nil else {
+        guard let planned = travel else {
+            var o: [String: Value] = ["set": .bool(false), "reason": .string(reason ?? "not set")]
+            // On an update the event keeps the travel time it had.
+            if let kept = saved.travel { o["kept_minutes"] = .int(kept.minutes) }
+            return .object(o)
+        }
+        // What was saved, not what was planned: a calendar that does not keep travel time leaves
+        // the old one, or none.
+        guard let saved = saved.travel, saved.minutes == planned.minutes else {
             return .object([
                 "set": .bool(false),
                 "reason": .string("Apple Calendar does not allow travel time on this calendar (or on this version of macOS)"),
             ])
         }
+        let travel = Travel(minutes: saved.minutes, from: saved.from ?? planned.from, mode: saved.mode ?? planned.mode)
         var o: [String: Value] = ["set": .bool(true), "minutes": .int(travel.minutes)]
         if let from = travel.from {
             o["from"] = .string(from.name)
@@ -146,9 +154,11 @@ enum TravelRules {
 extension Tools {
     /// Works out the travel time `request` asks for, for an event at `start` with `location`.
     /// `excluding` is the id of the event itself on an update.
+    /// `current` is the travel time the event has now, on an update: new minutes without a new
+    /// start place keep its start place and mode.
     func planTravel(
         _ request: TravelRequest, start: Date, allDay: Bool, location: String?, excluding: String?,
-        _ granted: Granted
+        current: Travel? = nil, _ granted: Granted
     ) async throws -> TravelPlan {
         let mode = request.mode ?? .car
         switch request.amount {
@@ -156,6 +166,9 @@ extension Tools {
             return TravelPlan(clear: true)
         case .minutes(let minutes):
             if allDay { return .skipped("An all-day event has no travel time") }
+            if request.from == nil, let current, let from = current.from {
+                return TravelPlan(travel: Travel(minutes: minutes, from: from, mode: request.mode ?? current.mode))
+            }
             let from = request.from.map { Place(name: $0) }
             return TravelPlan(
                 travel: Travel(minutes: minutes, from: from, mode: from == nil ? nil : mode),
