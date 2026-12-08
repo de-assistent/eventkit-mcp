@@ -274,9 +274,9 @@ it once and uses it for everything it does, so changing it never splits a reques
 zones. An all-day event is a run of whole days in that zone, also when the Mac itself is set to
 another one, and in a zone where a day can start at 01:00 (where daylight saving time starts at
 midnight). A repeating event has an id per occurrence, and changes apply to that occurrence
-only. The id stays good when the occurrence is moved, also far from its place in the series.
+only (a change of its repeat: to it and the ones after it). The id stays good when the occurrence is moved, also far from its place in the series.
 
-### Repeating reminders
+### Repeating reminders and events
 
 `reminders_add` and `reminders_update` can make a reminder repeat, as "Repeat" in the Reminders
 app does:
@@ -292,7 +292,14 @@ A repeating reminder needs a due date, the first time; removing the due date of 
 `repeat`. `reminders_list` shows `repeat`, `interval`, `repeat_until` (or `repeat_count` for a
 rule that ends after a number of times) on a repeating reminder; a rule made in the Reminders
 app with more in it, such as certain weekdays, shows as its frequency and interval only.
-Calendar events do not take a repeat yet: their changes apply to one occurrence.
+
+`calendar_add_event` and `calendar_update_event` take the same three inputs, counted from the
+event's start (an all-day event repeats as whole days). `calendar_events` shows them on every
+occurrence of a series. A change to an event normally applies to that one occurrence; with
+`repeat` it applies to this occurrence and the ones after it, as "this and future events" in
+Apple Calendar: earlier occurrences keep the old rule and what they had. The occurrence may get
+a new id: use the one in the result. An empty `repeat` makes it the last occurrence of its series. `repeat_until` must not
+be before the start.
 
 ### Travel time
 

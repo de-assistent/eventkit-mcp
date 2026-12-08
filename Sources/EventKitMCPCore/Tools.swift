@@ -85,7 +85,7 @@ public struct Tools: Sendable {
             ], required: [], kind: .read),
         tool(
             "calendar_add_event",
-            "Add an event to Apple Calendar. A start without a time (2026-12-05) makes an all-day event. \(travelHelp)",
+            "Add an event to Apple Calendar. A start without a time (2026-12-05) makes an all-day event. \(eventRepeatHelp) \(travelHelp)",
             [
                 "title": prop("string", "Title."),
                 "start": prop("string", "Start: 2026-12-05T10:00 (local time) or 2026-12-05 for all day."),
@@ -93,10 +93,11 @@ public struct Tools: Sendable {
                 "calendar": prop("string", "Calendar. Default: this person's first calendar."),
                 "location": prop("string", "Location or address."),
                 "notes": prop("string", "Notes."),
-            ].merging(travelProps) { a, _ in a }, required: ["title", "start"], kind: .write),
+            ].merging(travelProps) { a, _ in a }.merging(repeatProps(update: false, event: true)) { a, _ in a },
+            required: ["title", "start"], kind: .write),
         tool(
             "calendar_update_event",
-            "Change one event (for a repeating event: only this occurrence). Only the given fields change; moving the start keeps the duration unless `end` is given. The travel time stays as it is unless `travel` is given (new minutes without `travel_from` keep its start place), or the event becomes all-day. \(travelHelp)",
+            "Change one event (for a repeating event: only this occurrence). Only the given fields change; moving the start keeps the duration unless `end` is given. The travel time stays as it is unless `travel` is given (new minutes without `travel_from` keep its start place), or the event becomes all-day. With `repeat`, the whole call applies to this occurrence and the ones after it (\"this and future events\"); earlier ones keep what they had. An empty `repeat` makes this occurrence the last. \(eventRepeatHelp) \(travelHelp)",
             [
                 "id": prop("string", "The event id from calendar_events."),
                 "title": prop("string", "New title."),
@@ -105,7 +106,8 @@ public struct Tools: Sendable {
                 "calendar": prop("string", "Move to this calendar."),
                 "location": prop("string", "New location."),
                 "notes": prop("string", "New notes (replaces the old ones)."),
-            ].merging(travelProps) { a, _ in a }, required: ["id"], kind: .update),
+            ].merging(travelProps) { a, _ in a }.merging(repeatProps(update: true, event: true)) { a, _ in a },
+            required: ["id"], kind: .update),
         tool(
             "calendar_delete_event",
             "Delete one event (for a repeating event: only this occurrence).",
@@ -115,11 +117,15 @@ public struct Tools: Sendable {
     private static let repeatHelp =
         "To make it repeat, give `repeat` (daily, weekly, monthly or yearly), with `interval` for every so many (2 with weekly is every other week) and `repeat_until` for the last day; it needs a due date, the first time. The result shows `repeat`, `interval` and `repeat_until`."
 
-    private static func repeatProps(update: Bool) -> [String: Value] {
-        [
+    private static let eventRepeatHelp =
+        "To make it repeat, give `repeat` (daily, weekly, monthly or yearly) from its start, with `interval` for every so many and `repeat_until` for the last day. The result shows `repeat`, `interval` and `repeat_until`."
+
+    private static func repeatProps(update: Bool, event: Bool = false) -> [String: Value] {
+        let from = event ? "its start" : "the due date"
+        return [
             "repeat": update
-                ? prop("string", "Repeat: daily, weekly, monthly or yearly, counted from the due date. An empty string stops it repeating.")
-                : enumProp(Frequency.allCases.map(\.rawValue), "Repeat, counted from the due date. Needs `due`."),
+                ? prop("string", "Repeat: daily, weekly, monthly or yearly, counted from \(from). An empty string stops it repeating.")
+                : enumProp(Frequency.allCases.map(\.rawValue), event ? "Repeat, counted from the start." : "Repeat, counted from the due date. Needs `due`."),
             "interval": prop("integer", "With `repeat`: every this many days, weeks, months or years. Default 1."),
             "repeat_until": prop("string", "With `repeat`: the last day it may come back (2027-02-12, inclusive). Default: no end."),
         ]
@@ -452,6 +458,15 @@ public struct Tools: Sendable {
         }
     }
 
+    /// The repeat of an event: its end must not come before the start.
+    private func eventRepeat(_ args: Args, start: Date) throws -> RepeatRequest? {
+        let request = try repeatRequest(args)
+        if case .set(let rule) = request, let until = rule.until, until < start {
+            throw ToolError("`repeat_until` is before the start")
+        }
+        return request
+    }
+
     private func parseDue(_ text: String) throws -> DueDate {
         guard let parsed = dates.parse(text) else { throw ToolError(dates.problem(text)) }
         return DueDate(date: parsed.date, hasTime: !parsed.isDay)
@@ -469,13 +484,16 @@ public struct Tools: Sendable {
         if let notes = r.notes, !notes.isEmpty { o["notes"] = .string(Self.notes(notes, short: shortNotes)) }
         if r.priority != .none { o["priority"] = .string(r.priority.rawValue) }
         if r.recurring { o["recurring"] = .bool(true) }
-        if let rule = r.recurrence {
-            o["repeat"] = .string(rule.frequency.rawValue)
-            o["interval"] = .int(rule.interval)
-            if let until = rule.until { o["repeat_until"] = .string(dates.formatDay(until)) }
-            if let count = rule.count { o["repeat_count"] = .int(count) }
-        }
+        if let rule = r.recurrence { o.merge(repeatValue(rule)) { _, b in b } }
         return .object(o)
+    }
+
+    /// The fields a result shows for a repeat rule.
+    func repeatValue(_ rule: Recurrence) -> [String: Value] {
+        var o: [String: Value] = ["repeat": .string(rule.frequency.rawValue), "interval": .int(rule.interval)]
+        if let until = rule.until { o["repeat_until"] = .string(dates.formatDay(until)) }
+        if let count = rule.count { o["repeat_count"] = .int(count) }
+        return o
     }
 
     /// Notes as a result shows them: when `short`, at most `shortNotesLength` characters.
@@ -562,6 +580,7 @@ public struct Tools: Sendable {
             title: title, calendarID: calendar.info.id, start: start.date, end: end, allDay: allDay,
             location: location, notes: try args.string("notes"))
         var plan: TravelPlan?
+        if case .set(let rule) = try eventRepeat(args, start: start.date) { new.recurrence = rule }
         if let request = try TravelRequest(args) {
             plan = try await planTravel(request, start: start.date, allDay: allDay, location: location, excluding: nil, granted)
             new.travel = plan?.travel
@@ -608,6 +627,11 @@ public struct Tools: Sendable {
         guard end > start else { throw ToolError("The end must be after the start") }
         change.location = try args.string("location")
         change.notes = try args.string("notes")
+        switch try eventRepeat(args, start: start) {
+        case .set(let rule): change.recurrence = rule
+        case .clear: change.clearRecurrence = true
+        case nil: break
+        }
         var plan: TravelPlan?
         if let request = try TravelRequest(args) {
             let planned = try await planTravel(
@@ -724,6 +748,7 @@ public struct Tools: Sendable {
         if let location = e.location, !location.isEmpty { o["location"] = .string(location) }
         if let notes = e.notes, !notes.isEmpty { o["notes"] = .string(Self.notes(notes, short: shortNotes)) }
         if e.recurring { o["recurring"] = .bool(true) }
+        if let rule = e.recurrence { o.merge(repeatValue(rule)) { _, b in b } }
         if e.cancelled { o["cancelled"] = .bool(true) }
         if e.declined { o["declined"] = .bool(true) }
         if let travel = e.travel {

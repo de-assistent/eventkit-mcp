@@ -347,6 +347,9 @@ public actor EventKitStore: AgendaStore {
         event.location = new.location
         event.notes = new.notes
         if let travel = new.travel { TravelTime.set(travel, on: event) }
+        if let rule = new.recurrence {
+            event.recurrenceRules = [Self.ekRule(Self.eventRule(rule, allDay: new.allDay, in: zone, mac: mac))]
+        }
         try StoreCall.checkNotCancelled()
         try store.save(event, span: .thisEvent, commit: true)
         return Self.convert(event, in: zone, mac: mac)
@@ -376,9 +379,31 @@ public actor EventKitStore: AgendaStore {
         } else if let travel = change.travel {
             TravelTime.set(travel, on: event)
         }
+        if change.clearRecurrence {
+            event.recurrenceRules = nil
+        } else if let rule = change.recurrence {
+            event.recurrenceRules = [Self.ekRule(Self.eventRule(rule, allDay: event.isAllDay, in: zone, mac: mac))]
+        }
         try StoreCall.checkNotCancelled()
-        try store.save(event, span: .thisEvent, commit: true)
+        try store.save(event, span: Self.span(change), commit: true)
         return Self.convert(event, in: zone, mac: mac)
+    }
+
+    /// A change to the repeat applies to this occurrence and the ones after it, as "this and
+    /// future events" in Apple Calendar: EventKit then ends the series before this one and starts
+    /// a new one here (or changes the whole series when this is its first). Anything else changes
+    /// this occurrence only.
+    static func span(_ change: EventChange) -> EKSpan {
+        change.appliesToFuture ? .futureEvents : .thisEvent
+    }
+
+    /// The end of a rule for an event on EventKit's clock. An all-day event is on the Mac's
+    /// clock, so its last day is moved there as its dates are; a timed one is a moment.
+    static func eventRule(_ rule: Recurrence, allDay: Bool, in zone: TimeZone, mac: TimeZone) -> Recurrence {
+        guard allDay, let until = rule.until else { return rule }
+        var moved = rule
+        moved.until = sameClock(until, in: zone, as: mac)
+        return moved
     }
 
     public func deleteEvent(id: String) async throws {
@@ -490,8 +515,17 @@ public actor EventKitStore: AgendaStore {
             recurring: e.hasRecurrenceRules,
             cancelled: e.status == .canceled,
             declined: declined,
-            travel: TravelTime.read(e)
+            travel: TravelTime.read(e),
+            recurrence: recurrence(of: e, in: zone, mac: mac)
         )
+    }
+
+    /// The rule of an event's series, with the end of an all-day one moved back from the Mac's
+    /// clock. The rules are only read when there are any.
+    static func recurrence(of e: EKEvent, in zone: TimeZone, mac: TimeZone) -> Recurrence? {
+        guard e.hasRecurrenceRules, var rule = e.recurrenceRules?.first.flatMap(recurrence) else { return nil }
+        if e.isAllDay, let until = rule.until { rule.until = sameClock(until, in: mac, as: zone) }
+        return rule
     }
 
     // MARK: All-day events

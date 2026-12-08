@@ -20,6 +20,8 @@ public actor FakeStore: AgendaStore {
     public var routes: [String: Route] = [:]
     /// The routes asked for, as "from|to|mode|arrival (Unix seconds)".
     public var routeCalls: [String] = []
+    /// Ids of events changed with "this and future events", as the real store saves a repeat change.
+    public var futureChanges: [String] = []
     private var next = 1
 
     /// Lists and calendars in iCloud whose identifier is their title. `readOnly` are calendars
@@ -138,7 +140,7 @@ public actor FakeStore: AgendaStore {
         let e = Event(
             id: newID("e"), title: new.title, calendarID: new.calendarID, start: new.start, end: new.end,
             allDay: new.allDay, location: new.location, notes: new.notes,
-            travel: noTravel.contains(new.calendarID) ? nil : new.travel)
+            travel: noTravel.contains(new.calendarID) ? nil : new.travel, recurrence: new.recurrence)
         eventItems.append(e)
         return e
     }
@@ -157,6 +159,14 @@ public actor FakeStore: AgendaStore {
         if !noTravel.contains(e.calendarID) {
             if change.clearTravel { e.travel = nil } else if let v = change.travel { e.travel = v }
         }
+        if change.clearRecurrence {
+            e.recurrence = nil
+            e.recurring = false
+        } else if let v = change.recurrence {
+            e.recurrence = v
+            e.recurring = true
+        }
+        if change.appliesToFuture { futureChanges.append(id) }
         try StoreCall.checkNotCancelled()
         eventItems[i] = e
         return e

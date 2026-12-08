@@ -146,3 +146,86 @@ import Testing
         }
     }
 }
+
+@Suite struct EventRepeatTests {
+    @Test func addsAWeeklyEventUntilAnInclusiveDay() async {
+        let (tools, store) = makeTools()
+        let r = await call(
+            tools, "calendar_add_event",
+            ["title": "Zwemles", "start": "2026-12-05T10:00", "repeat": "weekly", "repeat_until": "2027-03-27"])
+        #expect(r.error == nil)
+        let added = r.json["added"] as? [String: Any]
+        #expect(added?["recurring"] as? Bool == true)
+        #expect(added?["repeat"] as? String == "weekly")
+        #expect(added?["interval"] as? Int == 1)
+        #expect(added?["repeat_until"] as? String == "2027-03-27")
+        let rule = await store.eventItems.first?.recurrence
+        #expect(rule?.until.map(dates.formatTime) == "2027-03-27T23:59:59+01:00")
+    }
+
+    @Test func anAllDayEventCanRepeat() async {
+        let (tools, store) = makeTools()
+        let r = await call(tools, "calendar_add_event", ["title": "Verjaardag", "start": "2026-12-05", "repeat": "yearly"])
+        #expect(r.error == nil)
+        #expect(await store.eventItems.first?.recurrence == Recurrence(frequency: .yearly))
+    }
+
+    @Test func refusesAnEndBeforeTheStartAndBadArguments() async {
+        let (tools, store) = makeTools()
+        var r = await call(
+            tools, "calendar_add_event",
+            ["title": "x", "start": "2026-12-05T10:00", "repeat": "daily", "repeat_until": "2026-12-04"])
+        #expect(r.error?.contains("before the start") == true)
+        r = await call(tools, "calendar_add_event", ["title": "x", "start": "2026-12-05T10:00", "interval": 2])
+        #expect(r.error?.contains("need `repeat`") == true)
+        #expect(await store.eventItems.isEmpty)
+    }
+
+    @Test func aRepeatChangeAppliesToThisAndFutureOccurrences() async {
+        let (tools, store) = makeTools()
+        let start = dates.parse("2026-12-05T10:00")!.date
+        await store.seed(Event(id: "e", title: "Les", calendarID: "Family", start: start, end: start + 3600))
+
+        var r = await call(tools, "calendar_update_event", ["id": "e", "repeat": "weekly", "interval": 2])
+        #expect(r.error == nil)
+        #expect((r.json["updated"] as? [String: Any])?["interval"] as? Int == 2)
+        #expect(await store.eventItems.first?.recurrence == Recurrence(frequency: .weekly, interval: 2))
+        #expect(await store.futureChanges == ["e"])
+
+        r = await call(tools, "calendar_update_event", ["id": "e", "repeat": ""])
+        #expect(r.error == nil)
+        #expect((r.json["updated"] as? [String: Any])?["repeat"] == nil)
+        #expect(await store.eventItems.first?.recurring == false)
+        #expect(await store.futureChanges == ["e", "e"])
+    }
+
+    @Test func otherChangesStayOnThisOccurrence() async {
+        let (tools, store) = makeTools()
+        let start = dates.parse("2026-12-05T10:00")!.date
+        let rule = Recurrence(frequency: .weekly)
+        await store.seed(Event(id: "e", title: "Les", calendarID: "Family", start: start, end: start + 3600, recurrence: rule))
+        let r = await call(tools, "calendar_update_event", ["id": "e", "title": "Les (verzet)"])
+        #expect(r.error == nil)
+        #expect(await store.futureChanges.isEmpty)
+        #expect(await store.eventItems.first?.recurrence == rule)
+    }
+
+    @Test func updateChecksTheEndAgainstTheNewStart() async {
+        let (tools, store) = makeTools()
+        let start = dates.parse("2026-12-05T10:00")!.date
+        await store.seed(Event(id: "e", title: "Les", calendarID: "Family", start: start, end: start + 3600))
+        let r = await call(
+            tools, "calendar_update_event",
+            ["id": "e", "start": "2027-04-01T10:00", "repeat": "weekly", "repeat_until": "2027-03-27"])
+        #expect(r.error?.contains("before the start") == true)
+    }
+
+    @Test func definitionsOfferTheRepeatFields() throws {
+        for name in ["calendar_add_event", "calendar_update_event"] {
+            let tool = try #require(Tools.definitions.first { $0.name == name })
+            let properties = tool.inputSchema.objectValue?["properties"]?.objectValue
+            for key in ["repeat", "interval", "repeat_until"] { #expect(properties?[key] != nil, "\(name).\(key)") }
+            #expect(properties?["travel"] != nil)
+        }
+    }
+}
