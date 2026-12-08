@@ -15,6 +15,28 @@ public enum Priority: String, Sendable, CaseIterable {
     case none, low, medium, high
 }
 
+/// How often a repeating reminder comes back.
+public enum Frequency: String, Sendable, CaseIterable {
+    case daily, weekly, monthly, yearly
+}
+
+/// A simple repeat rule: every `interval` days, weeks, months or years, until `until` if given.
+public struct Recurrence: Sendable, Equatable {
+    public var frequency: Frequency
+    public var interval: Int
+    /// The last moment an occurrence may fall on (the end of the last day), or `nil` for no end.
+    public var until: Date?
+    /// The rule ends after this many occurrences. Only read: the tools end a rule by date.
+    public var count: Int?
+
+    public init(frequency: Frequency, interval: Int = 1, until: Date? = nil, count: Int? = nil) {
+        self.frequency = frequency
+        self.interval = interval
+        self.until = until
+        self.count = count
+    }
+}
+
 public struct Reminder: Sendable, Equatable {
     public var id: String
     public var title: String
@@ -27,10 +49,13 @@ public struct Reminder: Sendable, Equatable {
     /// A repeating reminder is one item in EventKit: its due date and its deletion apply to the
     /// whole series.
     public var recurring: Bool
+    /// The repeat rule, when EventKit has one this can describe (`recurring` is true then).
+    public var recurrence: Recurrence?
 
     public init(
         id: String, title: String, listID: String, due: DueDate? = nil, notes: String? = nil,
-        priority: Priority = .none, completed: Bool = false, recurring: Bool = false
+        priority: Priority = .none, completed: Bool = false, recurring: Bool = false,
+        recurrence: Recurrence? = nil
     ) {
         self.id = id
         self.title = title
@@ -39,7 +64,8 @@ public struct Reminder: Sendable, Equatable {
         self.notes = notes
         self.priority = priority
         self.completed = completed
-        self.recurring = recurring
+        self.recurring = recurring || recurrence != nil
+        self.recurrence = recurrence
     }
 }
 
@@ -50,13 +76,19 @@ public struct NewReminder: Sendable, Equatable {
     public var due: DueDate?
     public var notes: String?
     public var priority: Priority
+    /// Makes it repeat. EventKit needs a due date for that.
+    public var recurrence: Recurrence?
 
-    public init(title: String, listID: String, due: DueDate?, notes: String?, priority: Priority) {
+    public init(
+        title: String, listID: String, due: DueDate?, notes: String?, priority: Priority,
+        recurrence: Recurrence? = nil
+    ) {
         self.title = title
         self.listID = listID
         self.due = due
         self.notes = notes
         self.priority = priority
+        self.recurrence = recurrence
     }
 }
 
@@ -70,6 +102,10 @@ public struct ReminderChange: Sendable, Equatable {
     public var notes: String?
     public var priority: Priority?
     public var completed: Bool?
+    /// Replace the repeat rule with this one.
+    public var recurrence: Recurrence?
+    /// Stop it repeating.
+    public var clearRecurrence = false
 
     public init() {}
 }
@@ -92,11 +128,13 @@ public struct Event: Sendable, Equatable {
     public var declined: Bool
     /// The travel time Apple Calendar blocks before it, if any.
     public var travel: Travel?
+    /// The repeat rule of its series, when EventKit has one this can describe.
+    public var recurrence: Recurrence?
 
     public init(
         id: String, title: String, calendarID: String, start: Date, end: Date, allDay: Bool = false,
         location: String? = nil, notes: String? = nil, recurring: Bool = false, cancelled: Bool = false,
-        declined: Bool = false, travel: Travel? = nil
+        declined: Bool = false, travel: Travel? = nil, recurrence: Recurrence? = nil
     ) {
         self.id = id
         self.title = title
@@ -106,7 +144,8 @@ public struct Event: Sendable, Equatable {
         self.allDay = allDay
         self.location = location
         self.notes = notes
-        self.recurring = recurring
+        self.recurring = recurring || recurrence != nil
+        self.recurrence = recurrence
         self.cancelled = cancelled
         self.declined = declined
         self.travel = travel
@@ -124,10 +163,12 @@ public struct NewEvent: Sendable, Equatable {
     public var notes: String?
     /// Travel time to set. The store leaves it out where Apple Calendar does not allow it.
     public var travel: Travel?
+    /// Makes it repeat from its start.
+    public var recurrence: Recurrence?
 
     public init(
         title: String, calendarID: String, start: Date, end: Date, allDay: Bool, location: String?,
-        notes: String?, travel: Travel? = nil
+        notes: String?, travel: Travel? = nil, recurrence: Recurrence? = nil
     ) {
         self.title = title
         self.calendarID = calendarID
@@ -137,10 +178,12 @@ public struct NewEvent: Sendable, Equatable {
         self.location = location
         self.notes = notes
         self.travel = travel
+        self.recurrence = recurrence
     }
 }
 
-/// Fields to change on one occurrence of an event. `nil` leaves a field as it is.
+/// Fields to change on one occurrence of an event (with a repeat change: on it and the ones after
+/// it, see `appliesToFuture`). `nil` leaves a field as it is.
 public struct EventChange: Sendable, Equatable {
     public var title: String?
     /// Move it to the calendar with this identifier.
@@ -154,6 +197,16 @@ public struct EventChange: Sendable, Equatable {
     public var travel: Travel?
     /// Remove the travel time and its start location.
     public var clearTravel = false
+    /// Give the series this repeat rule from this occurrence on. With it (or `clearRecurrence`)
+    /// every change in this one applies to this occurrence and the ones after it, as "this and
+    /// future events" in Apple Calendar; earlier ones keep what they had.
+    public var recurrence: Recurrence?
+    /// Stop repeating after this occurrence: it becomes the last, and stands on its own when it
+    /// was the first.
+    public var clearRecurrence = false
+
+    /// Whether the change applies to this occurrence and the ones after it.
+    public var appliesToFuture: Bool { recurrence != nil || clearRecurrence }
 
     public init() {}
 }

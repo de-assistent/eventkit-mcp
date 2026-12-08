@@ -134,6 +134,7 @@ public actor EventKitStore: AgendaStore {
         reminder.notes = new.notes
         reminder.priority = Self.ekPriority(new.priority)
         setDue(reminder, new.due, in: zone)
+        if let rule = new.recurrence { reminder.recurrenceRules = [Self.ekRule(rule)] }
         try StoreCall.checkNotCancelled()
         try store.save(reminder, commit: true)
         return Self.convert(reminder, timeZone: zone)
@@ -154,6 +155,11 @@ public actor EventKitStore: AgendaStore {
         if let notes = change.notes { reminder.notes = notes }
         if let priority = change.priority { reminder.priority = Self.ekPriority(priority) }
         if let completed = change.completed { reminder.isCompleted = completed }
+        if change.clearRecurrence {
+            reminder.recurrenceRules = nil
+        } else if let rule = change.recurrence {
+            reminder.recurrenceRules = [Self.ekRule(rule)]
+        }
         try StoreCall.checkNotCancelled()
         try store.save(reminder, commit: true)
         return Self.convert(reminder, timeZone: zone)
@@ -245,8 +251,42 @@ public actor EventKitStore: AgendaStore {
             notes: r.notes,
             priority: priority(r.priority),
             completed: r.isCompleted,
-            recurring: r.hasRecurrenceRules
+            recurring: r.hasRecurrenceRules,
+            recurrence: r.hasRecurrenceRules ? r.recurrenceRules?.first.flatMap(recurrence) : nil
         )
+    }
+
+    // MARK: Repeat rules
+
+    /// The EventKit rule for a repeat: every `interval` days, weeks, months or years from the
+    /// due date, ending with the last moment `until` when there is one.
+    static func ekRule(_ rule: Recurrence) -> EKRecurrenceRule {
+        let frequency: EKRecurrenceFrequency =
+            switch rule.frequency {
+            case .daily: .daily
+            case .weekly: .weekly
+            case .monthly: .monthly
+            case .yearly: .yearly
+            }
+        return EKRecurrenceRule(
+            recurrenceWith: frequency, interval: max(1, rule.interval),
+            end: rule.until.map { EKRecurrenceEnd(end: $0) })
+    }
+
+    /// The other way, for what the tools show. A rule with more in it (days of the week, a set
+    /// position) shows as its frequency and interval only.
+    static func recurrence(_ rule: EKRecurrenceRule) -> Recurrence? {
+        let frequency: Frequency
+        switch rule.frequency {
+        case .daily: frequency = .daily
+        case .weekly: frequency = .weekly
+        case .monthly: frequency = .monthly
+        case .yearly: frequency = .yearly
+        @unknown default: return nil
+        }
+        let end = rule.recurrenceEnd
+        let count = end.flatMap { $0.occurrenceCount > 0 ? $0.occurrenceCount : nil }
+        return Recurrence(frequency: frequency, interval: rule.interval, until: end?.endDate, count: count)
     }
 
     /// EventKit: 0 none, 1-4 high, 5 medium, 6-9 low.
@@ -307,6 +347,9 @@ public actor EventKitStore: AgendaStore {
         event.location = new.location
         event.notes = new.notes
         if let travel = new.travel { TravelTime.set(travel, on: event) }
+        if let rule = new.recurrence {
+            event.recurrenceRules = [Self.ekRule(Self.eventRule(rule, allDay: new.allDay, in: zone, mac: mac))]
+        }
         try StoreCall.checkNotCancelled()
         try store.save(event, span: .thisEvent, commit: true)
         return Self.convert(event, in: zone, mac: mac)
@@ -336,9 +379,31 @@ public actor EventKitStore: AgendaStore {
         } else if let travel = change.travel {
             TravelTime.set(travel, on: event)
         }
+        if change.clearRecurrence {
+            event.recurrenceRules = nil
+        } else if let rule = change.recurrence {
+            event.recurrenceRules = [Self.ekRule(Self.eventRule(rule, allDay: event.isAllDay, in: zone, mac: mac))]
+        }
         try StoreCall.checkNotCancelled()
-        try store.save(event, span: .thisEvent, commit: true)
+        try store.save(event, span: Self.span(change), commit: true)
         return Self.convert(event, in: zone, mac: mac)
+    }
+
+    /// A change to the repeat applies to this occurrence and the ones after it, as "this and
+    /// future events" in Apple Calendar: EventKit then ends the series before this one and starts
+    /// a new one here (or changes the whole series when this is its first). Anything else changes
+    /// this occurrence only.
+    static func span(_ change: EventChange) -> EKSpan {
+        change.appliesToFuture ? .futureEvents : .thisEvent
+    }
+
+    /// The end of a rule for an event on EventKit's clock. An all-day event is on the Mac's
+    /// clock, so its last day is moved there as its dates are; a timed one is a moment.
+    static func eventRule(_ rule: Recurrence, allDay: Bool, in zone: TimeZone, mac: TimeZone) -> Recurrence {
+        guard allDay, let until = rule.until else { return rule }
+        var moved = rule
+        moved.until = sameClock(until, in: zone, as: mac)
+        return moved
     }
 
     public func deleteEvent(id: String) async throws {
@@ -450,8 +515,17 @@ public actor EventKitStore: AgendaStore {
             recurring: e.hasRecurrenceRules,
             cancelled: e.status == .canceled,
             declined: declined,
-            travel: TravelTime.read(e)
+            travel: TravelTime.read(e),
+            recurrence: recurrence(of: e, in: zone, mac: mac)
         )
+    }
+
+    /// The rule of an event's series, with the end of an all-day one moved back from the Mac's
+    /// clock. The rules are only read when there are any.
+    static func recurrence(of e: EKEvent, in zone: TimeZone, mac: TimeZone) -> Recurrence? {
+        guard e.hasRecurrenceRules, var rule = e.recurrenceRules?.first.flatMap(recurrence) else { return nil }
+        if e.isAllDay, let until = rule.until { rule.until = sameClock(until, in: mac, as: zone) }
+        return rule
     }
 
     // MARK: All-day events
