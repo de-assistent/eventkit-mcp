@@ -1,0 +1,35 @@
+# Backstage catalog descriptor: what this repository is and how it relates to the rest.
+# Keep it up to date in the same pull request as a change to its dependencies, APIs or resources.
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: eventkit-mcp
+  description: MCP server (Swift) on a Mac for Apple Calendar and Reminders through EventKit, over Streamable HTTP.
+  tags:
+    - swift
+    - macos
+    - mcp
+  annotations:
+    github.com/project-slug: de-assistent/eventkit-mcp
+spec:
+  type: service
+  lifecycle: production
+  owner: "user:nick"
+  system: de-assistent
+  providesApis:
+    - eventkit-mcp
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: eventkit-mcp
+  description: MCP tools of eventkit-mcp.
+  annotations:
+    github.com/project-slug: de-assistent/eventkit-mcp
+spec:
+  type: mcp
+  lifecycle: production
+  owner: "user:nick"
+  system: de-assistent
+  definition:
+    $text: ./README.md
